@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Archive,
   ArchiveRestore,
@@ -20,7 +20,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import type { ApplicationDetail, PipelineStage, Tag } from '../types/ats'
+import type { ApplicationDetail, EmailLog, PipelineStage, Tag } from '../types/ats'
 import { getResumeUrl } from '../api/client'
 import {
   formatDateTime,
@@ -31,6 +31,7 @@ import {
 interface ApplicationDetailDrawerProps {
   detail: ApplicationDetail | undefined
   isLoading: boolean
+  isError?: boolean
   allTags: Tag[]
   onClose: () => void
   onSelectApplication: (appId: string) => void
@@ -62,6 +63,7 @@ const TAG_COLORS = ['#4F46E5', '#0EA5E9', '#10B981', '#F59E0B', '#EC4899', '#EF4
 export function ApplicationDetailDrawer({
   detail,
   isLoading,
+  isError,
   allTags,
   onClose,
   onSelectApplication,
@@ -93,13 +95,56 @@ export function ApplicationDetailDrawer({
   const [emailSubject, setEmailSubject] = useState('')
   const [emailBody, setEmailBody] = useState('')
 
+  const availableTags = useMemo(() => {
+    const attached = new Set((detail?.tags ?? []).map((t) => t.id))
+    return allTags.filter((t) => !attached.has(t.id))
+  }, [allTags, detail?.tags])
+
+  const { emailsByTransitionId, standaloneEmails } = useMemo(() => {
+    const byTr = new Map<string, EmailLog[]>()
+    const standalone: EmailLog[] = []
+    for (const em of detail?.email_logs ?? []) {
+      if (em.transition_id) {
+        const list = byTr.get(em.transition_id)
+        if (list) list.push(em)
+        else byTr.set(em.transition_id, [em])
+      } else {
+        standalone.push(em)
+      }
+    }
+    return { emailsByTransitionId: byTr, standaloneEmails: standalone }
+  }, [detail?.email_logs])
+
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/40 backdrop-blur-[1px]">
       <div className="flex h-full w-full max-w-[1140px] flex-col bg-white shadow-2xl">
         {/* Top Drawer Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
-          {isLoading || !detail ? (
-            <div className="text-xs text-slate-500">Loading candidate dossier...</div>
+          {isError ? (
+            <div className="flex w-full items-center justify-between">
+              <span className="text-xs font-medium text-rose-700">
+                Application not found or failed to load.
+              </span>
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <X className="h-3.5 w-3.5" />
+                Close
+              </button>
+            </div>
+          ) : isLoading || !detail ? (
+            <div className="flex w-full items-center justify-between">
+              <span className="text-xs text-slate-500">Loading candidate dossier...</span>
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           ) : (
             <>
               <div className="min-w-0">
@@ -346,13 +391,11 @@ export function ApplicationDetailDrawer({
                     <option value="" disabled>
                       + Attach tag
                     </option>
-                    {allTags
-                      .filter((t) => !detail.tags.some((dt) => dt.id === t.id))
-                      .map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}
-                        </option>
-                      ))}
+                    {availableTags.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -488,9 +531,7 @@ export function ApplicationDetailDrawer({
 
                     <div className="space-y-3">
                       {detail.transitions.map((tr) => {
-                        const linkedEmails = detail.email_logs.filter(
-                          (em) => em.transition_id === tr.id
-                        )
+                        const linkedEmails = emailsByTransitionId.get(tr.id) ?? []
                         return (
                           <div
                             key={tr.id}
@@ -529,9 +570,7 @@ export function ApplicationDetailDrawer({
                         )
                       })}
 
-                      {detail.email_logs
-                        .filter((em) => !em.transition_id)
-                        .map((em) => (
+                      {standaloneEmails.map((em) => (
                           <div
                             key={em.id}
                             className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 text-xs"
@@ -682,11 +721,12 @@ export function ApplicationDetailDrawer({
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={!editingBody.trim()}
                                   onClick={async () => {
-                                    await onUpdateNote(n.id, { body: editingBody })
+                                    await onUpdateNote(n.id, { body: editingBody.trim() })
                                     setEditingNoteId(null)
                                   }}
-                                  className="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white"
+                                  className="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
                                 >
                                   Update
                                 </button>

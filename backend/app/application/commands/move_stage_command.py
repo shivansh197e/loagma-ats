@@ -64,12 +64,18 @@ class MoveStageCommand(Command):
             to_stage=self._target_stage,
         )
 
-    def undo(self) -> StageMoveCommandResult:
+    @property
+    def previous_stage_id(self) -> str:
+        if self._memento is None:
+            raise RuntimeError("MoveStageCommand has not been executed.")
+        return self._memento.previous_stage_id
+
+    def undo(self, actor_name: str | None = None) -> StageMoveCommandResult:
         if self._memento is None:
             raise RuntimeError("Cannot undo MoveStageCommand before execute().")
         expected_ver = self._application.version
         transition = self._application.restore_from_memento(
-            self._memento, actor_name=self._actor_name
+            self._memento, actor_name=actor_name or self._actor_name
         )
         updated = self._write_repo.update_stage_with_version_check(
             self._application, expected_ver, transition

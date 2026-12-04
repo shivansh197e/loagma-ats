@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ApiError,
@@ -29,7 +29,7 @@ import { StageTransitionModal } from './components/StageTransitionModal'
 import { ToastProvider, useToast } from './components/ToastProvider'
 import { TopNavbar } from './components/TopNavbar'
 import { useDebouncedValue, useUrlWorkspaceState } from './hooks/useWorkspaceState'
-import type { ApplicationSummary, PipelineStage } from './types/ats'
+import type { ApplicationSummary, Job, PipelineStage } from './types/ats'
 
 interface PendingMove {
   applicationId: string
@@ -70,7 +70,12 @@ function WorkspaceApp() {
   })
 
   const jobs = jobsQuery.data ?? []
-  const selectedJob = jobs.find((j) => j.id === urlState.jobId)
+  const jobById = useMemo(() => {
+    const map = new Map<string, Job>()
+    for (const j of jobs) map.set(j.id, j)
+    return map
+  }, [jobs])
+  const selectedJob = urlState.jobId ? jobById.get(urlState.jobId) : undefined
   const activeStages = selectedJob?.stages ?? []
 
   const appsQuery = useQuery({
@@ -104,21 +109,40 @@ function WorkspaceApp() {
     enabled: Boolean(urlState.appId),
   })
 
-  const invalidateAll = () => {
+  const invalidateForNote = (appId: string) => {
+    queryClient.invalidateQueries({ queryKey: ['applications'] })
+    queryClient.invalidateQueries({ queryKey: ['application', appId] })
+  }
+
+  const invalidateForTag = (appId: string) => {
+    queryClient.invalidateQueries({ queryKey: ['applications'] })
+    queryClient.invalidateQueries({ queryKey: ['tags'] })
+    queryClient.invalidateQueries({ queryKey: ['application', appId] })
+  }
+
+  const invalidateForEmail = (appId: string) => {
+    queryClient.invalidateQueries({ queryKey: ['email-logs'] })
+    queryClient.invalidateQueries({ queryKey: ['application', appId] })
+  }
+
+  const invalidateForStageMove = (appId: string) => {
     queryClient.invalidateQueries({ queryKey: ['applications'] })
     queryClient.invalidateQueries({ queryKey: ['jobs'] })
-    queryClient.invalidateQueries({ queryKey: ['tags'] })
     queryClient.invalidateQueries({ queryKey: ['email-logs'] })
-    if (urlState.appId) {
-      queryClient.invalidateQueries({ queryKey: ['application', urlState.appId] })
-    }
+    queryClient.invalidateQueries({ queryKey: ['application', appId] })
+  }
+
+  const invalidateForIntake = () => {
+    queryClient.invalidateQueries({ queryKey: ['applications'] })
+    queryClient.invalidateQueries({ queryKey: ['jobs'] })
+    queryClient.invalidateQueries({ queryKey: ['email-logs'] })
   }
 
   const undoMutation = useMutation({
     mutationFn: (appId: string) => undoStageMove(appId),
     onSuccess: (updated) => {
       queryClient.setQueryData(['application', updated.id], updated)
-      invalidateAll()
+      invalidateForStageMove(updated.id)
       pushToast(`Reverted ${updated.applicant.full_name} back to ${updated.current_stage.name}`)
     },
     onError: (err) => {
@@ -142,7 +166,7 @@ function WorkspaceApp() {
       }),
     onSuccess: (updated) => {
       queryClient.setQueryData(['application', updated.id], updated)
-      invalidateAll()
+      invalidateForStageMove(updated.id)
       setPendingMove(null)
       setMoveError(null)
       pushToast(
@@ -176,7 +200,7 @@ function WorkspaceApp() {
   }
 
   function openMoveFromSummary(app: ApplicationSummary, targetStage: PipelineStage) {
-    const job = jobs.find((j) => j.id === app.job_id)
+    const job = jobById.get(app.job_id)
     const currentStage = job?.stages.find((s) => s.id === app.current_stage_id)
     if (!currentStage) return
     setMoveError(null)
@@ -188,6 +212,20 @@ function WorkspaceApp() {
       currentStage,
       targetStage,
     })
+  }
+
+  const runAction = async <T,>(
+    fn: () => Promise<T>,
+    errorFallback: string,
+    rethrow = false
+  ): Promise<T | undefined> => {
+    try {
+      return await fn()
+    } catch (err) {
+      pushToast(err instanceof ApiError ? err.message : errorFallback, 'error')
+      if (rethrow) throw err
+      return undefined
+    }
   }
 
   const metrics = appsQuery.data?.metrics ?? {
@@ -217,9 +255,9 @@ function WorkspaceApp() {
         {urlState.tab === 'apply' ? (
           <PublicApplySimulatorPage
             jobs={jobs}
-            onCreated={invalidateAll}
+            onCreated={invalidateForIntake}
             onSubmitted={(appId, jobId) => {
-              invalidateAll()
+              invalidateForIntake()
               patchUrl({ tab: 'applications', jobId, appId })
             }}
           />
@@ -288,8 +326,10 @@ function WorkspaceApp() {
 
       {urlState.appId && (
         <ApplicationDetailDrawer
+          key={urlState.appId}
           detail={detailQuery.data}
           isLoading={detailQuery.isLoading}
+          isError={detailQuery.isError}
           allTags={tagsQuery.data ?? []}
           onClose={() => patchUrl({ appId: '' })}
           onSelectApplication={(appId) => patchUrl({ appId })}
@@ -310,49 +350,66 @@ function WorkspaceApp() {
             if (detailQuery.data) undoMutation.mutate(detailQuery.data.id)
           }}
           isUndoing={undoMutation.isPending}
-          onToggleArchive={async (archived) => {
-            const d = detailQuery.data
-            if (!d) return
-            const updated = await archiveApplication(d.id, archived, d.version)
-            queryClient.setQueryData(['application', d.id], updated)
-            invalidateAll()
-            pushToast(archived ? 'Application archived' : 'Application restored')
-          }}
-          onAttachTag={async (tagId) => {
-            if (!urlState.appId) return
-            await attachTag(urlState.appId, tagId)
-            invalidateAll()
-          }}
-          onDetachTag={async (tagId) => {
-            if (!urlState.appId) return
-            await detachTag(urlState.appId, tagId)
-            invalidateAll()
-          }}
+          onToggleArchive={(archived) =>
+            runAction(async () => {
+              const d = detailQuery.data
+              if (!d) return
+              const updated = await archiveApplication(d.id, archived, d.version)
+              queryClient.setQueryData(['application', d.id], updated)
+              invalidateForStageMove(d.id)
+              pushToast(archived ? 'Application archived' : 'Application restored')
+            }, 'Failed to update archive state')
+          }
+          onAttachTag={(tagId) =>
+            runAction(async () => {
+              if (!urlState.appId) return
+              await attachTag(urlState.appId, tagId)
+              invalidateForTag(urlState.appId)
+            }, 'Failed to attach tag')
+          }
+          onDetachTag={(tagId) =>
+            runAction(async () => {
+              if (!urlState.appId) return
+              await detachTag(urlState.appId, tagId)
+              invalidateForTag(urlState.appId)
+            }, 'Failed to detach tag')
+          }
           onCreateTag={async (name, colorHex) => {
-            const created = await createTag(name, colorHex)
-            invalidateAll()
-            return created
+            const res = await runAction(async () => {
+              const created = await createTag(name, colorHex)
+              invalidateForTag(urlState.appId)
+              return created
+            }, 'Failed to create tag', true)
+            return res!
           }}
           onCreateNote={async (payload) => {
-            if (!urlState.appId) return
-            await createNote(urlState.appId, payload)
-            invalidateAll()
-            pushToast('Note added')
+            await runAction(async () => {
+              if (!urlState.appId) return
+              await createNote(urlState.appId, payload)
+              invalidateForNote(urlState.appId)
+              pushToast('Note added')
+            }, 'Failed to add note')
           }}
           onUpdateNote={async (noteId, payload) => {
-            await updateNote(noteId, payload)
-            invalidateAll()
+            await runAction(async () => {
+              await updateNote(noteId, payload)
+              if (urlState.appId) invalidateForNote(urlState.appId)
+            }, 'Failed to update note')
           }}
           onDeleteNote={async (noteId) => {
-            await deleteNote(noteId)
-            invalidateAll()
-            pushToast('Note deleted')
+            await runAction(async () => {
+              await deleteNote(noteId)
+              if (urlState.appId) invalidateForNote(urlState.appId)
+              pushToast('Note deleted')
+            }, 'Failed to delete note')
           }}
           onSendManualEmail={async (payload) => {
-            if (!urlState.appId) return
-            await sendManualEmail(urlState.appId, payload)
-            invalidateAll()
-            pushToast('Simulated email logged to Outbox')
+            await runAction(async () => {
+              if (!urlState.appId) return
+              await sendManualEmail(urlState.appId, payload)
+              invalidateForEmail(urlState.appId)
+              pushToast('Simulated email logged to Outbox')
+            }, 'Failed to log simulated email')
           }}
         />
       )}

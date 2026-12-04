@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Response
 
@@ -9,6 +11,13 @@ from app.api.schemas.dtos import ArchiveApplicationRequest, MoveStageRequest
 from app.application.facade.ats_facade import ApplicationAdminFacade
 
 router = APIRouter(tags=["Applications & Resumes"])
+
+_ASCII_FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._ -]+")
+
+
+def _safe_ascii_filename(filename: str) -> str:
+    cleaned = _ASCII_FILENAME_SAFE_RE.sub("_", filename).strip(" .")
+    return cleaned[:180] or "resume.pdf"
 
 
 @router.get("/applications")
@@ -99,9 +108,16 @@ def download_resume(
     facade: ApplicationAdminFacade = Depends(get_facade),
 ):
     preview = facade.get_resume_preview(resume_file_id)
-    safe_name = preview.filename.replace('"', "")
+    ascii_name = _safe_ascii_filename(preview.filename)
+    utf8_name = quote(preview.filename, safe="")
     return Response(
         content=preview.content,
         media_type=preview.mime_type,
-        headers={"Content-Disposition": f'{disposition}; filename="{safe_name}"'},
+        headers={
+            "Content-Disposition": (
+                f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
     )

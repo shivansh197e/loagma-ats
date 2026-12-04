@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, ExternalLink, Mail, X } from 'lucide-react'
 import type { EmailLog } from '../types/ats'
 import { formatDateTime } from '../utils/format'
@@ -21,16 +21,18 @@ export function EmailOutboxDrawer({
   const [triggerFilter, setTriggerFilter] = useState('')
   const [expandedId, setExpandedId] = useState<string | null>(null)
 
-  if (!open) return null
-
-  const filtered = logs.filter((log) => {
-    if (!triggerFilter) return true
-    return (
-      log.trigger_type.toLowerCase().includes(triggerFilter.toLowerCase()) ||
-      log.recipient_email.toLowerCase().includes(triggerFilter.toLowerCase()) ||
-      log.subject.toLowerCase().includes(triggerFilter.toLowerCase())
+  const filtered = useMemo(() => {
+    const q = triggerFilter.trim().toLowerCase()
+    if (!q) return logs
+    return logs.filter(
+      (log) =>
+        log.trigger_type.toLowerCase().includes(q) ||
+        log.recipient_email.toLowerCase().includes(q) ||
+        log.subject.toLowerCase().includes(q)
     )
-  })
+  }, [logs, triggerFilter])
+
+  if (!open) return null
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/35 backdrop-blur-[1px]">

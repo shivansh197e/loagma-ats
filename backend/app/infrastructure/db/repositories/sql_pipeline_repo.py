@@ -3,12 +3,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import exists, func, select
 
 from app.domain.entities.job import Job, JobStatus, slugify
 from app.domain.entities.stage import PipelineStage, StageType
 from app.domain.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from app.domain.ids import new_uuid7
+from app.domain.state.application_state import status_for_stage_type
 from app.infrastructure.db.database import DatabaseSessionFactory
 from app.infrastructure.db.orm_models import (
     ApplicationORM,
@@ -44,6 +45,16 @@ def _to_stage(row: PipelineStageORM) -> PipelineStage:
     )
 
 
+def _apply_stage_positions(session, ordered_stages: list[PipelineStageORM]) -> None:
+    """Shift through non-negative offset before assigning 0..N-1 to avoid unique collision."""
+    for idx, st in enumerate(ordered_stages):
+        st.position = 10000 + idx
+    session.flush()
+    for idx, st in enumerate(ordered_stages):
+        st.position = idx
+    session.flush()
+
+
 class SqlPipelineRepo:
     """Implements JobRepository and PipelineStageRepository."""
 
@@ -60,10 +71,16 @@ class SqlPipelineRepo:
             if department:
                 stmt = stmt.where(JobORM.department == department)
             jobs = session.scalars(stmt).all()
+            if not jobs:
+                return []
+            job_ids = [j.id for j in jobs]
 
             stages_rows = session.scalars(
                 select(PipelineStageORM)
-                .where(PipelineStageORM.is_archived.is_(False))
+                .where(
+                    PipelineStageORM.job_id.in_(job_ids),
+                    PipelineStageORM.is_archived.is_(False),
+                )
                 .order_by(PipelineStageORM.position.asc())
             ).all()
             counts_rows = session.execute(
@@ -72,7 +89,10 @@ class SqlPipelineRepo:
                     ApplicationORM.current_stage_id,
                     func.count(ApplicationORM.id),
                 )
-                .where(ApplicationORM.archived_at.is_(None))
+                .where(
+                    ApplicationORM.job_id.in_(job_ids),
+                    ApplicationORM.archived_at.is_(None),
+                )
                 .group_by(ApplicationORM.job_id, ApplicationORM.current_stage_id)
             ).all()
 
@@ -216,11 +236,6 @@ class SqlPipelineRepo:
                 suffix += 1
 
             insert_at = len(active) if position is None else max(0, min(position, len(active)))
-            # Shift existing active stages above non-negative collision range first
-            for idx, st in enumerate(active):
-                st.position = 10000 + idx
-            session.flush()
-
             new_row = PipelineStageORM(
                 id=new_uuid7(),
                 job_id=job_id,
@@ -233,13 +248,9 @@ class SqlPipelineRepo:
                 auto_email_template=auto_email_template,
             )
             session.add(new_row)
-            session.flush()
-
             reordered = list(active)
             reordered.insert(insert_at, new_row)
-            for idx, st in enumerate(reordered):
-                st.position = idx
-            session.flush()
+            _apply_stage_positions(session, reordered)
             return _to_stage(new_row)
 
     def reorder_stages(
@@ -260,14 +271,9 @@ class SqlPipelineRepo:
                     "ordered_stage_ids must contain all active stage IDs for this job exactly once."
                 )
 
-            for idx, st in enumerate(active):
-                st.position = 10000 + idx
-            session.flush()
-
-            for idx, sid in enumerate(ordered_stage_ids):
-                active_map[sid].position = idx
-            session.flush()
-            return [_to_stage(active_map[sid]) for sid in ordered_stage_ids]
+            ordered = [active_map[sid] for sid in ordered_stage_ids]
+            _apply_stage_positions(session, ordered)
+            return [_to_stage(st) for st in ordered]
 
     def delete_or_archive_stage(
         self,
@@ -280,6 +286,29 @@ class SqlPipelineRepo:
             stage = session.get(PipelineStageORM, stage_id)
             if stage is None or stage.job_id != job_id or stage.is_archived:
                 raise NotFoundError("Stage not found for this job.")
+
+            if stage.stage_type == StageType.APPLIED.value:
+                raise ConflictError(
+                    "Cannot delete or archive the initial APPLIED stage of a job.",
+                    code="PROTECTED_STAGE",
+                )
+
+            if not stage.is_terminal:
+                other_active_non_terminal = session.scalar(
+                    select(
+                        exists().where(
+                            PipelineStageORM.job_id == job_id,
+                            PipelineStageORM.id != stage_id,
+                            PipelineStageORM.is_archived.is_(False),
+                            PipelineStageORM.is_terminal.is_(False),
+                        )
+                    )
+                )
+                if not other_active_non_terminal:
+                    raise ConflictError(
+                        "Cannot delete or archive the last active non-terminal stage on a job.",
+                        code="PROTECTED_STAGE",
+                    )
 
             apps_in_stage = session.scalars(
                 select(ApplicationORM).where(ApplicationORM.current_stage_id == stage_id)
@@ -296,10 +325,13 @@ class SqlPipelineRepo:
                 if target is None or target.job_id != job_id or target.is_archived:
                     raise ValidationDomainError("migrate_to_stage_id must be an active stage in the same job.")
                 now = datetime.now(timezone.utc)
+                target_status = status_for_stage_type(StageType(target.stage_type))
                 for app in apps_in_stage:
                     app.current_stage_id = target.id
                     app.stage_entered_at = now
                     app.version += 1
+                    if app.archived_at is None:
+                        app.status = target_status
                     session.add(
                         StageTransitionORM(
                             id=new_uuid7(),
@@ -314,12 +346,14 @@ class SqlPipelineRepo:
                 session.flush()
 
             has_history = session.scalar(
-                select(func.count(StageTransitionORM.id)).where(
-                    (StageTransitionORM.from_stage_id == stage_id)
-                    | (StageTransitionORM.to_stage_id == stage_id)
+                select(
+                    exists().where(
+                        (StageTransitionORM.from_stage_id == stage_id)
+                        | (StageTransitionORM.to_stage_id == stage_id)
+                    )
                 )
             )
-            if has_history and has_history > 0:
+            if has_history:
                 stage.is_archived = True
             else:
                 session.delete(stage)
@@ -333,8 +367,4 @@ class SqlPipelineRepo:
                 )
                 .order_by(PipelineStageORM.position.asc())
             ).all()
-            for idx, st in enumerate(remaining):
-                st.position = 10000 + idx
-            session.flush()
-            for idx, st in enumerate(remaining):
-                st.position = idx
+            _apply_stage_positions(session, list(remaining))

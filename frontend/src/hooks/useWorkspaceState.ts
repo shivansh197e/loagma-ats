@@ -71,6 +71,10 @@ export function useUrlWorkspaceState() {
 export function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value)
   useEffect(() => {
+    if (value === '') {
+      setDebounced(value)
+      return
+    }
     const timer = window.setTimeout(() => setDebounced(value), delayMs)
     return () => window.clearTimeout(timer)
   }, [value, delayMs])

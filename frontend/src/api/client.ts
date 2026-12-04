@@ -2,7 +2,6 @@ import type {
   ApplicationDetail,
   EmailLog,
   Job,
-  PipelineStage,
   SearchApplicationsResponse,
   Tag,
 } from '../types/ats'
@@ -33,9 +32,20 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const data = await res.json().catch(() => null)
   if (!res.ok) {
     const code = data?.error?.code ?? 'HTTP_ERROR'
-    const msg =
-      data?.error?.message ??
-      (typeof data?.detail === 'string' ? data.detail : `Request failed (${res.status})`)
+    let msg = `Request failed (${res.status})`
+    if (typeof data?.error?.message === 'string') {
+      msg = data.error.message
+    } else if (typeof data?.detail === 'string') {
+      msg = data.detail
+    } else if (Array.isArray(data?.detail)) {
+      const parts = data.detail
+        .map((err: { loc?: unknown[]; msg?: string }) => {
+          const field = Array.isArray(err.loc) ? err.loc.slice(1).join('.') : ''
+          return field ? `${field}: ${err.msg ?? 'invalid'}` : (err.msg ?? '')
+        })
+        .filter(Boolean)
+      if (parts.length > 0) msg = parts.join('; ')
+    }
     throw new ApiError(res.status, code, msg)
   }
   return data as T
@@ -58,16 +68,6 @@ export interface SearchFilters {
 export async function fetchJobs(): Promise<Job[]> {
   const data = await apiFetch<{ items: Job[] }>('/jobs')
   return data.items
-}
-
-export async function addStage(
-  jobId: string,
-  payload: { name: string; stage_type?: string; is_terminal?: boolean }
-): Promise<PipelineStage> {
-  return apiFetch<PipelineStage>(`/jobs/${jobId}/stages`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
 }
 
 export async function fetchApplications(
@@ -202,8 +202,15 @@ export async function submitPublicApplication(formData: FormData): Promise<Appli
   })
 }
 
-export async function fetchSampleResumeFile(name: string, role: string): Promise<File> {
+export async function fetchSampleResumeFile(
+  name: string,
+  role: string,
+  email?: string,
+  phone?: string
+): Promise<File> {
   const qs = new URLSearchParams({ name, role })
+  if (email) qs.set('email', email)
+  if (phone) qs.set('phone', phone)
   const res = await fetch(`${API_BASE}/public/sample-resume?${qs.toString()}`)
   if (!res.ok) {
     throw new Error('Could not generate sample PDF')

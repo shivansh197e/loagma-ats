@@ -20,6 +20,14 @@ from app.domain.ports.storage_port import ResumeStoragePort
 from app.domain.strategies.search_ranking import make_ranking_strategy
 
 
+def enrich_application_detail(detail: dict[str, Any], can_undo: bool) -> dict[str, Any]:
+    cl = make_cover_letter(detail.get("cover_letter"))
+    detail["has_cover_letter"] = cl.has_content()
+    detail["cover_letter_display"] = cl.get_display_text()
+    detail["can_undo"] = can_undo
+    return detail
+
+
 class SearchService:
     """Executes multi-facet application searches and enriches list views with decorators."""
 
@@ -68,6 +76,9 @@ class SearchService:
         )
         raw = self._read_repo.search(spec)
         threshold = get_settings().stale_stage_days
+        undoable_ids = self._history.get_undoable_ids(
+            item["base"]["id"] for item in raw["items"]
+        )
 
         decorated_items = []
         for item in raw["items"]:
@@ -80,9 +91,10 @@ class SearchService:
                 stage_entered_at=entered_at,
                 is_terminal=item["is_terminal"],
                 threshold_days=threshold,
+                is_archived=item["base"].get("archived_at") is not None,
             )
             rendered = view.render()
-            rendered["can_undo"] = self._history.has_undo(rendered["id"])
+            rendered["can_undo"] = rendered["id"] in undoable_ids
             decorated_items.append(rendered)
 
         return {
@@ -97,11 +109,7 @@ class SearchService:
         detail = self._read_repo.get_detail(application_id)
         if detail is None:
             raise NotFoundError("Application not found.")
-        cl = make_cover_letter(detail.get("cover_letter"))
-        detail["has_cover_letter"] = cl.has_content()
-        detail["cover_letter_display"] = cl.get_display_text()
-        detail["can_undo"] = self._history.has_undo(application_id)
-        return detail
+        return enrich_application_detail(detail, self._history.has_undo(application_id))
 
     def get_resume_preview(self, resume_file_id: str) -> ResumePreview:
         meta = self._resume_repo.get_resume_file(resume_file_id)

@@ -1,35 +1,56 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 import re
+import tempfile
 import zlib
 
 from app.domain.entities.collaboration import ResumePreview, StoredFileMeta
 from app.domain.exceptions import NotFoundError, ValidationDomainError
 from app.domain.ports.storage_port import ResumeStoragePort
 
+_STREAM_RE = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
+_TJ_RE = re.compile(rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*T[jJ]")
+_ASCII_RE = re.compile(rb"[A-Za-z0-9@.+_-]{3,}")
+_MAX_EXTRACTED_CHARS = 16000
+_MAX_DECOMPRESSED_BYTES = 65536
+
 
 def _extract_pdf_text(content: bytes) -> str:
-    """Lightweight stdlib PDF text extractor for search indexing without heavy native deps."""
+    """Bounded stdlib PDF text extractor preventing zlib zip-bombs."""
     chunks: list[str] = []
-    # Decompress FlateDecode streams when possible (covers fpdf2 & standard PDFs)
-    for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", content, re.DOTALL):
+    total_chars = 0
+
+    for match in _STREAM_RE.finditer(content):
+        if total_chars >= _MAX_EXTRACTED_CHARS:
+            break
         raw_stream = match.group(1)
         try:
-            data = zlib.decompress(raw_stream)
+            decomp = zlib.decompressobj()
+            data = decomp.decompress(raw_stream, _MAX_DECOMPRESSED_BYTES)
         except Exception:
-            data = raw_stream
-        for lit in re.finditer(rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*T[jJ]", data):
+            data = raw_stream[:_MAX_DECOMPRESSED_BYTES]
+
+        for lit in _TJ_RE.finditer(data):
             text = lit.group(1).decode("latin-1", errors="ignore")
-            text = text.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
-            if text.strip():
-                chunks.append(text.strip())
+            text = text.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\").strip()
+            if text:
+                chunks.append(text)
+                total_chars += len(text) + 1
+                if total_chars >= _MAX_EXTRACTED_CHARS:
+                    break
+
     if not chunks:
-        # Fallback: extract readable ASCII tokens
-        ascii_runs = re.findall(rb"[A-Za-z0-9@.+_-]{3,}", content)
-        chunks = [r.decode("ascii", errors="ignore") for r in ascii_runs[:200]]
-    return " ".join(chunks)[:16000]
+        for run in _ASCII_RE.finditer(content[:_MAX_DECOMPRESSED_BYTES]):
+            token = run.group(0).decode("ascii", errors="ignore")
+            chunks.append(token)
+            total_chars += len(token) + 1
+            if total_chars >= _MAX_EXTRACTED_CHARS or len(chunks) >= 200:
+                break
+
+    return " ".join(chunks)[:_MAX_EXTRACTED_CHARS]
 
 
 class LocalFileSystemAdapter(ResumeStoragePort):
@@ -55,7 +76,15 @@ class LocalFileSystemAdapter(ResumeStoragePort):
         target = self._resolve_key(storage_key)
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
-            target.write_bytes(content)
+            fd, tmp_name = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(content)
+                os.replace(tmp_name, target)
+            except Exception:
+                if os.path.exists(tmp_name):
+                    os.unlink(tmp_name)
+                raise
 
         safe_name = Path(filename or "resume.pdf").name[:200] or "resume.pdf"
         return StoredFileMeta(

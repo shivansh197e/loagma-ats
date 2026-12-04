@@ -16,6 +16,10 @@ from app.infrastructure.db.orm_models import (
 )
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class SqlAuditRepository:
     """Implements AuditLogRepository and EmailLogRepository."""
 
@@ -29,8 +33,16 @@ class SqlAuditRepository:
                 .where(StageTransitionORM.application_id == application_id)
                 .order_by(desc(StageTransitionORM.transitioned_at))
             ).all()
+            if not rows:
+                return []
+            used_stage_ids = {r.to_stage_id for r in rows} | {
+                r.from_stage_id for r in rows if r.from_stage_id
+            }
             stage_names = {
-                s.id: s.name for s in session.scalars(select(PipelineStageORM)).all()
+                s.id: s.name
+                for s in session.scalars(
+                    select(PipelineStageORM).where(PipelineStageORM.id.in_(used_stage_ids))
+                ).all()
             }
             return [
                 {
@@ -84,7 +96,9 @@ class SqlAuditRepository:
             if application_id:
                 stmt = stmt.where(EmailLogORM.application_id == application_id)
             if trigger_type:
-                stmt = stmt.where(EmailLogORM.trigger_type.like(f"%{trigger_type}%"))
+                stmt = stmt.where(
+                    EmailLogORM.trigger_type.like(f"%{_escape_like(trigger_type)}%", escape="\\")
+                )
 
             total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
             rows = session.execute(

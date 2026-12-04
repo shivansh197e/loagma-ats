@@ -9,11 +9,18 @@ from app.domain.ports.storage_port import ResumeStoragePort
 
 
 class ResumePreviewProxy(ResumeStoragePort):
-    """Caching and MIME-guarding Proxy wrapping LocalFileSystemAdapter."""
+    """Byte-capped LRU Caching and MIME-guarding Proxy wrapping LocalFileSystemAdapter."""
 
-    def __init__(self, inner: ResumeStoragePort, cache_capacity: int = 64) -> None:
+    def __init__(
+        self,
+        inner: ResumeStoragePort,
+        max_entries: int = 64,
+        max_bytes: int = 64 * 1024 * 1024,
+    ) -> None:
         self._inner = inner
-        self._capacity = cache_capacity
+        self._max_entries = max_entries
+        self._max_bytes = max_bytes
+        self._current_bytes = 0
         self._cache: OrderedDict[str, ResumePreview] = OrderedDict()
         self._lock = Lock()
 
@@ -35,8 +42,18 @@ class ResumePreviewProxy(ResumeStoragePort):
         if not preview.content.startswith(b"%PDF-"):
             raise ValidationDomainError("Stored file failed PDF signature check.")
 
-        with self._lock:
-            self._cache[resume_file_id] = preview
-            if len(self._cache) > self._capacity:
-                self._cache.popitem(last=False)
+        size = len(preview.content)
+        if size <= self._max_bytes // 4:
+            with self._lock:
+                if resume_file_id in self._cache:
+                    old = self._cache.pop(resume_file_id)
+                    self._current_bytes -= len(old.content)
+                while self._cache and (
+                    len(self._cache) >= self._max_entries
+                    or self._current_bytes + size > self._max_bytes
+                ):
+                    _, evicted = self._cache.popitem(last=False)
+                    self._current_bytes -= len(evicted.content)
+                self._cache[resume_file_id] = preview
+                self._current_bytes += size
         return preview

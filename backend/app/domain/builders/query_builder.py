@@ -1,9 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.domain.strategies.search_ranking import NewestFirstStrategy, SearchRankingStrategy
+
+
+def _to_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -66,8 +74,8 @@ class ApplicationQueryBuilder:
     def with_date_range(
         self, applied_from: datetime | None, applied_to: datetime | None
     ) -> ApplicationQueryBuilder:
-        self._applied_from = applied_from
-        self._applied_to = applied_to
+        self._applied_from = _to_utc(applied_from)
+        self._applied_to = _to_utc(applied_to)
         return self
 
     def with_include_archived(self, include: bool) -> ApplicationQueryBuilder:

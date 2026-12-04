@@ -47,7 +47,7 @@ def add_stage(
     stage = facade.add_stage(
         job_id=job_id,
         name=body.name,
-        stage_type=body.stage_type,
+        stage_type=body.stage_type.value,
         is_terminal=body.is_terminal,
         position=body.position,
         auto_email_template=body.auto_email_template,

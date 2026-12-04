@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Callable, Protocol
 
 from app.domain.entities.collaboration import ResumePreview, StoredFileMeta
+
+SampleResumeGenerator = Callable[[str, str, str, str], bytes]
 
 
 class ResumeStoragePort(Protocol):

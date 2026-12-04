@@ -88,15 +88,7 @@ class CollaborationService:
     def create_tag(self, name: str, color_hex: str) -> dict[str, Any]:
         if not name or not name.strip():
             raise ValidationDomainError("Tag name cannot be empty.")
-        tag = self._collab.create_tag(name=name.strip(), color_hex=color_hex.strip())
-        return {
-            "id": tag.id,
-            "name": tag.name,
-            "slug": tag.slug,
-            "color_hex": tag.color_hex,
-            "usage_count": 0,
-            "created_at": tag.created_at,
-        }
+        return self._collab.create_tag(name=name.strip(), color_hex=color_hex.strip())
 
     def delete_tag(self, tag_id: str, force: bool = False) -> None:
         self._collab.delete_tag(tag_id, force=force)
@@ -134,14 +126,14 @@ class CollaborationService:
     ) -> dict[str, Any]:
         if not subject.strip() or not body_text.strip():
             raise ValidationDomainError("Email subject and body are required.")
-        detail = self._app_read_repo.get_detail(application_id)
-        if detail is None:
+        ctx = self._app_read_repo.get_notification_context(application_id)
+        if ctx is None:
             raise NotFoundError("Application not found.")
         return self._email_channel.send_email(
             application_id=application_id,
-            applicant_id=detail["applicant"]["id"],
+            applicant_id=ctx["applicant_id"],
             transition_id=None,
-            recipient_email=detail["applicant"]["email"],
+            recipient_email=ctx["email"],
             subject=subject.strip(),
             body_text=body_text.strip(),
             template_key="manual_custom",

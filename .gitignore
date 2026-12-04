@@ -5,15 +5,18 @@ __pycache__/
 .venv/
 venv/
 backend/build/
-backend/*.db
-backend/*.db-shm
-backend/*.db-wal
+*.db
+*.db-shm
+*.db-wal
+*.sqlite3
 backend/storage/resumes/*
 !backend/storage/resumes/.gitkeep
 
 # Node / Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
 
 # Env / Logs / Runtime / IDE
 .env

@@ -7,9 +7,10 @@ from app.application.commands.command_history import CommandHistory
 from app.application.commands.move_stage_command import MoveStageCommand
 from app.application.events.domain_events import StageChangedEvent
 from app.application.events.event_bus import InMemoryEventBus
+from app.application.services.search_service import enrich_application_detail
 from app.domain.entities.job import Job, JobStatus, slugify
 from app.domain.entities.stage import PipelineStage
-from app.domain.exceptions import ConflictError, NotFoundError
+from app.domain.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from app.domain.ids import new_uuid7
 from app.domain.pipelines.pipeline_factory import get_pipeline_factory
 from app.domain.ports.repositories import (
@@ -49,6 +50,7 @@ class PipelineService:
         self, title: str, department: str, description: str = ""
     ) -> dict[str, Any]:
         job_id = new_uuid7()
+        now = datetime.now(timezone.utc)
         job = Job(
             id=job_id,
             slug=f"{slugify(title)}-{job_id[:6]}",
@@ -56,12 +58,35 @@ class PipelineService:
             department=department.strip(),
             status=JobStatus.OPEN,
             description=description.strip(),
-            created_at=datetime.now(timezone.utc),
+            created_at=now,
         )
         stages = get_pipeline_factory(department).create_stages(job_id)
         self._job_repo.create_job_with_stages(job, stages)
-        jobs = self._job_repo.list_jobs()
-        return next(j for j in jobs if j["id"] == job_id)
+        return {
+            "id": job.id,
+            "slug": job.slug,
+            "title": job.title,
+            "department": job.department,
+            "status": job.status.value,
+            "description": job.description,
+            "created_at": job.created_at.isoformat(),
+            "application_count": 0,
+            "stages": [
+                {
+                    "id": st.id,
+                    "job_id": st.job_id,
+                    "name": st.name,
+                    "slug": st.slug,
+                    "position": st.position,
+                    "stage_type": st.stage_type.value,
+                    "is_terminal": st.is_terminal,
+                    "is_archived": st.is_archived,
+                    "auto_email_template": st.auto_email_template,
+                    "application_count": 0,
+                }
+                for st in stages
+            ],
+        }
 
     def list_stages(
         self, job_id: str, include_archived: bool = False
@@ -81,14 +106,17 @@ class PipelineService:
     ) -> PipelineStage:
         if self._job_repo.get_job(job_id) is None:
             raise NotFoundError("Job not found.")
-        return self._stage_repo.add_stage(
-            job_id=job_id,
-            name=name,
-            stage_type=stage_type,
-            is_terminal=is_terminal,
-            position=position,
-            auto_email_template=auto_email_template,
-        )
+        try:
+            return self._stage_repo.add_stage(
+                job_id=job_id,
+                name=name,
+                stage_type=stage_type,
+                is_terminal=is_terminal,
+                position=position,
+                auto_email_template=auto_email_template,
+            )
+        except ValueError as exc:
+            raise ValidationDomainError(f"Invalid stage_type: {stage_type}") from exc
 
     def reorder_stages(
         self, job_id: str, ordered_stage_ids: list[str]
@@ -113,6 +141,43 @@ class PipelineService:
             actor_name=actor_name,
         )
 
+    def _publish_stage_change_and_refresh(
+        self,
+        *,
+        application_id: str,
+        ctx: dict[str, Any],
+        result: Any,
+        template_key: str | None,
+        reason: str | None,
+        actor_name: str,
+        log_simulated_email: bool,
+        is_undo: bool,
+    ) -> dict[str, Any]:
+        self._bus.publish(
+            StageChangedEvent(
+                application_id=application_id,
+                applicant_id=ctx["applicant_id"],
+                applicant_name=ctx["full_name"],
+                applicant_email=ctx["email"],
+                job_id=ctx["job_id"],
+                job_title=ctx["job_title"],
+                from_stage_id=result.from_stage.id,
+                from_stage_name=result.from_stage.name,
+                to_stage_id=result.to_stage.id,
+                to_stage_name=result.to_stage.name,
+                transition_id=result.transition.id,
+                template_key=template_key,
+                reason=reason,
+                actor_name=actor_name,
+                log_simulated_email=log_simulated_email,
+                is_undo=is_undo,
+                occurred_at=result.transition.transitioned_at,
+            )
+        )
+        refreshed = self._app_read_repo.get_detail(application_id)
+        assert refreshed is not None
+        return enrich_application_detail(refreshed, self._history.has_undo(application_id))
+
     def move_application_stage(
         self,
         *,
@@ -132,6 +197,10 @@ class PipelineService:
         if current_stage is None or target_stage is None or job is None:
             raise NotFoundError("Stage or job configuration not found.")
 
+        ctx = self._app_read_repo.get_notification_context(application_id)
+        if ctx is None:
+            raise NotFoundError("Application context not found.")
+
         policy = get_pipeline_factory(job.department).create_transition_policy()
         cmd = MoveStageCommand(
             application=app,
@@ -145,78 +214,56 @@ class PipelineService:
         )
         result = cmd.execute()
         self._history.push(application_id, cmd)
-
-        detail = self._app_read_repo.get_detail(application_id)
-        assert detail is not None
-        self._bus.publish(
-            StageChangedEvent(
-                application_id=application_id,
-                applicant_id=app.applicant_id,
-                applicant_name=detail["applicant"]["full_name"],
-                applicant_email=detail["applicant"]["email"],
-                job_id=job.id,
-                job_title=job.title,
-                from_stage_id=result.from_stage.id,
-                from_stage_name=result.from_stage.name,
-                to_stage_id=result.to_stage.id,
-                to_stage_name=result.to_stage.name,
-                transition_id=result.transition.id,
-                template_key=result.to_stage.auto_email_template,
-                reason=result.transition.reason,
-                actor_name=actor_name,
-                log_simulated_email=log_simulated_email,
-                is_undo=False,
-                occurred_at=result.transition.transitioned_at,
-            )
+        return self._publish_stage_change_and_refresh(
+            application_id=application_id,
+            ctx=ctx,
+            result=result,
+            template_key=result.to_stage.auto_email_template,
+            reason=result.transition.reason,
+            actor_name=actor_name,
+            log_simulated_email=log_simulated_email,
+            is_undo=False,
         )
-        refreshed = self._app_read_repo.get_detail(application_id)
-        assert refreshed is not None
-        refreshed["can_undo"] = self._history.has_undo(application_id)
-        return refreshed
 
     def undo_last_stage_move(
         self, *, application_id: str, actor_name: str
     ) -> dict[str, Any]:
-        cmd = self._history.pop(application_id)
+        cmd = self._history.peek(application_id)
         if cmd is None:
             raise ConflictError(
                 "No recent stage move available to undo for this application.",
                 code="NOTHING_TO_UNDO",
             )
-        result = cmd.undo()
-        detail = self._app_read_repo.get_detail(application_id)
-        assert detail is not None
-        self._bus.publish(
-            StageChangedEvent(
-                application_id=application_id,
-                applicant_id=result.application.applicant_id,
-                applicant_name=detail["applicant"]["full_name"],
-                applicant_email=detail["applicant"]["email"],
-                job_id=result.application.job_id,
-                job_title=detail["job"]["title"],
-                from_stage_id=result.from_stage.id,
-                from_stage_name=result.from_stage.name,
-                to_stage_id=result.to_stage.id,
-                to_stage_name=result.to_stage.name,
-                transition_id=result.transition.id,
-                template_key=None,
-                reason="Undo last stage move",
-                actor_name=actor_name,
-                log_simulated_email=False,
-                is_undo=True,
-                occurred_at=result.transition.transitioned_at,
+        prev_stage = self._stage_repo.get_stage(cmd.previous_stage_id)
+        if prev_stage is None or prev_stage.is_archived:
+            raise ConflictError(
+                "Cannot undo: the previous stage no longer exists or has been archived.",
+                code="PREVIOUS_STAGE_UNAVAILABLE",
             )
+
+        ctx = self._app_read_repo.get_notification_context(application_id)
+        if ctx is None:
+            raise NotFoundError("Application context not found.")
+
+        result = cmd.undo(actor_name=actor_name)
+        self._history.pop(application_id)
+        return self._publish_stage_change_and_refresh(
+            application_id=application_id,
+            ctx=ctx,
+            result=result,
+            template_key=None,
+            reason="Undo last stage move",
+            actor_name=actor_name,
+            log_simulated_email=False,
+            is_undo=True,
         )
-        refreshed = self._app_read_repo.get_detail(application_id)
-        assert refreshed is not None
-        refreshed["can_undo"] = self._history.has_undo(application_id)
-        return refreshed
 
     def archive_or_restore(
         self, application_id: str, archived: bool, expected_version: int
     ) -> dict[str, Any]:
-        return self._app_write_repo.archive_or_restore(
+        detail = self._app_write_repo.archive_or_restore(
             application_id=application_id,
             archived=archived,
             expected_version=expected_version,
         )
+        return enrich_application_detail(detail, self._history.has_undo(application_id))

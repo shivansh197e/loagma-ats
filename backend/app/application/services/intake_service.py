@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from app.application.events.domain_events import ApplicationSubmittedEvent
 from app.application.events.event_bus import InMemoryEventBus
+from app.application.services.search_service import enrich_application_detail
 from app.config.settings import get_settings
 from app.domain.entities.applicant import Applicant, normalize_email, normalize_phone_e164
 from app.domain.entities.application import Application
@@ -24,7 +25,7 @@ from app.domain.ports.repositories import (
     JobRepository,
     PipelineStageRepository,
 )
-from app.domain.ports.storage_port import ResumeStoragePort
+from app.domain.ports.storage_port import ResumeStoragePort, SampleResumeGenerator
 
 
 class IntakeService:
@@ -39,6 +40,7 @@ class IntakeService:
         app_write_repo: ApplicationWriteRepository,
         storage_port: ResumeStoragePort,
         event_bus: InMemoryEventBus,
+        sample_pdf_fn: SampleResumeGenerator,
     ) -> None:
         self._job_repo = job_repo
         self._stage_repo = stage_repo
@@ -46,6 +48,12 @@ class IntakeService:
         self._app_write_repo = app_write_repo
         self._storage = storage_port
         self._bus = event_bus
+        self._sample_pdf_fn = sample_pdf_fn
+
+    def generate_sample_resume(
+        self, name: str, role: str, email: str, phone: str
+    ) -> bytes:
+        return self._sample_pdf_fn(name, role, email, phone)
 
     def submit_public_application(self, payload: IntakePayload, actor_name: str) -> dict:
         settings = get_settings()
@@ -137,5 +145,4 @@ class IntakeService:
 
         detail = self._app_read_repo.get_detail(persisted.id)
         assert detail is not None
-        detail["can_undo"] = False
-        return detail
+        return enrich_application_detail(detail, False)

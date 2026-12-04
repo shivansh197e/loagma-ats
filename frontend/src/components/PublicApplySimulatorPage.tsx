@@ -46,7 +46,7 @@ export function PublicApplySimulatorPage({
   const [submitting, setSubmitting] = useState(false)
   const [filling, setFilling] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [createdAppId, setCreatedAppId] = useState<string | null>(null)
+  const [createdApp, setCreatedApp] = useState<{ id: string; jobId: string } | null>(null)
 
   const effectiveJobId = jobId || jobs[0]?.id || ''
   const selectedJob = jobs.find((j) => j.id === effectiveJobId)
@@ -65,7 +65,9 @@ export function PublicApplySimulatorPage({
       setCoverLetter(sample.cover)
       const pdf = await fetchSampleResumeFile(
         sample.name,
-        selectedJob?.title ?? 'Founding Engineer'
+        selectedJob?.title ?? 'Founding Engineer',
+        uniqueEmail,
+        sample.phone
       )
       setResumeFile(pdf)
     } catch {
@@ -94,7 +96,12 @@ export function PublicApplySimulatorPage({
         fd.append('cover_letter', coverLetter.trim())
       }
       const created = await submitPublicApplication(fd)
-      setCreatedAppId(created.id)
+      setCreatedApp({ id: created.id, jobId: created.job.id })
+      setName('')
+      setEmail('')
+      setPhone('')
+      setCoverLetter('')
+      setResumeFile(null)
       onCreated?.()
       pushToast(`Application received for ${created.applicant.full_name}`, 'success', {
         label: 'Open in Admin',
@@ -243,7 +250,7 @@ export function PublicApplySimulatorPage({
             </div>
           )}
 
-          {createdAppId && (
+          {createdApp && (
             <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
               <span className="inline-flex items-center gap-2 font-medium">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
@@ -251,7 +258,7 @@ export function PublicApplySimulatorPage({
               </span>
               <button
                 type="button"
-                onClick={() => onSubmitted(createdAppId, effectiveJobId)}
+                onClick={() => onSubmitted(createdApp.id, createdApp.jobId)}
                 className="rounded-lg bg-emerald-700 px-3 py-1 font-semibold text-white hover:bg-emerald-800"
               >
                 Inspect in Drawer →

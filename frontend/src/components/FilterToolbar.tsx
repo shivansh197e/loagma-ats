@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Columns3, List, Search, Tag as TagIcon, X } from 'lucide-react'
 import type { PipelineStage, Tag } from '../types/ats'
 
@@ -43,6 +43,13 @@ export function FilterToolbar({
 }: FilterToolbarProps) {
   const [tagMenuOpen, setTagMenuOpen] = useState(false)
   const popRef = useRef<HTMLDivElement>(null)
+
+  const selectedTagSet = useMemo(() => new Set(selectedTagIds), [selectedTagIds])
+  const tagById = useMemo(() => {
+    const map = new Map<string, Tag>()
+    for (const t of allTags) map.set(t.id, t)
+    return map
+  }, [allTags])
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -144,7 +151,7 @@ export function FilterToolbar({
                 </div>
                 <div className="max-h-56 overflow-y-auto space-y-1">
                   {allTags.map((t) => {
-                    const checked = selectedTagIds.includes(t.id)
+                    const checked = selectedTagSet.has(t.id)
                     return (
                       <label
                         key={t.id}
@@ -238,7 +245,7 @@ export function FilterToolbar({
             Active tags ({tagMode}):
           </span>
           {selectedTagIds.map((tid) => {
-            const tag = allTags.find((t) => t.id === tid)
+            const tag = tagById.get(tid)
             if (!tag) return null
             return (
               <button

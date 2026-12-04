@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from threading import Lock
 from typing import Iterator
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config.settings import get_settings
@@ -31,20 +31,23 @@ class DatabaseSessionFactory:
 
     def _init_db(self) -> None:
         settings = get_settings()
-        is_sqlite = settings.database_url.startswith("sqlite")
-        connect_args = {"check_same_thread": False} if is_sqlite else {}
+        self.is_sqlite: bool = settings.database_url.startswith("sqlite")
+        connect_args = {"check_same_thread": False} if self.is_sqlite else {}
         self.engine: Engine = create_engine(
             settings.database_url,
             connect_args=connect_args,
             future=True,
             pool_pre_ping=True,
         )
-        if is_sqlite:
+        if self.is_sqlite:
             @event.listens_for(self.engine, "connect")
             def _set_sqlite_pragmas(dbapi_conn, _conn_record) -> None:
                 cursor = dbapi_conn.cursor()
                 cursor.execute("PRAGMA foreign_keys = ON;")
                 cursor.execute("PRAGMA journal_mode = WAL;")
+                cursor.execute("PRAGMA synchronous = NORMAL;")
+                cursor.execute("PRAGMA cache_size = -64000;")
+                cursor.execute("PRAGMA temp_store = MEMORY;")
                 cursor.execute("PRAGMA busy_timeout = 5000;")
                 cursor.close()
 
@@ -59,6 +62,15 @@ class DatabaseSessionFactory:
     def create_schema(self) -> None:
         from app.infrastructure.db import orm_models  # noqa: F401
         Base.metadata.create_all(bind=self.engine)
+        if self.is_sqlite:
+            with self.engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "CREATE VIRTUAL TABLE IF NOT EXISTS application_search_fts USING fts5("
+                        "application_id UNINDEXED, full_name, email, phone, cover_letter, extracted_text"
+                        ")"
+                    )
+                )
 
     @contextmanager
     def session_scope(self) -> Iterator[Session]:

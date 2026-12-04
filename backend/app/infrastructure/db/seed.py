@@ -25,7 +25,55 @@ from app.infrastructure.db.orm_models import (
     StageTransitionORM,
     TagORM,
 )
+from app.infrastructure.db.repositories.sql_application_repo import upsert_application_fts
 from app.infrastructure.notifications.simulated_email_observer import EMAIL_TEMPLATES
+
+
+def build_sample_resume_pdf(name: str, role: str, email: str, phone: str) -> bytes:
+    """Generate a role-tailored sample PDF for the Public Apply Simulator."""
+    r = role.lower()
+    if "sales" in r:
+        summary = (
+            "5+ years driving B2B kirana & HORECA merchant acquisition, beat-plan expansion, "
+            "and monthly GMV growth for wholesale grocery startups."
+        )
+        exp = [
+            "Territory Sales Manager, Udaan (2023-2026): Onboarded 400+ kirana stores with 91% repeat orders.",
+            "Field Sales Executive, Jumbotail (2021-2023): Grew cluster GMV 3x across South Bengaluru.",
+        ]
+        skills = ["Kirana Onboarding", "B2B FMCG Sales", "Beat Planning", "Account Management"]
+    elif "warehouse" in r or "operat" in r:
+        summary = (
+            "5+ years leading dark-store fulfillment, cold-chain QC, FIFO inventory accuracy, "
+            "and dawn fleet dispatch SLAs."
+        )
+        exp = [
+            "Hub Operations Lead, BigBasket B2B (2023-2026): Managed 40 pickers and 15 delivery vans.",
+            "Shift Lead, NinjaCart (2021-2023): Reduced crate shrinkage below 0.4%.",
+        ]
+        skills = ["FIFO Inventory", "Cold-Chain QC", "Fleet Dispatch", "WMS"]
+    else:
+        summary = (
+            "5+ years building wholesale B2B commerce tools, order dispatch workflows, "
+            "and high-reliability APIs for fast-moving Indian startups."
+        )
+        exp = [
+            "Senior Software Engineer, BharatSupply (2023-2026): Built FastAPI order engine serving 1,200+ kiranas.",
+            "Software Engineer, FreshMart Ops (2021-2023): Shipped React warehouse triage tools.",
+        ]
+        skills = ["Python", "FastAPI", "SQLAlchemy", "React", "TypeScript", "PostgreSQL"]
+
+    return _build_resume_pdf(
+        name=name,
+        email=email,
+        phone=phone,
+        city="Bengaluru",
+        headline=f"Applicant for {role} - Loagma",
+        summary=summary,
+        experience=exp,
+        skills=skills,
+        education="B.Tech / BBA, Bengaluru (2021)",
+    )
 
 
 def _latin1(text: str) -> str:
@@ -482,7 +530,7 @@ def seed_if_empty(db: DatabaseSessionFactory, storage: ResumeStoragePort) -> Non
         ]
 
         applicant_cache: dict[str, ApplicantORM] = {}
-        resume_cache: dict[str, ResumeFileORM] = {}
+        resume_cache: dict[tuple[str, str], ResumeFileORM] = {}
 
         for item in candidates:
             email_norm = normalize_email(item["email"])
@@ -500,7 +548,8 @@ def seed_if_empty(db: DatabaseSessionFactory, storage: ResumeStoragePort) -> Non
                 session.add(applicant)
                 applicant_cache[email_norm] = applicant
 
-            resume_orm = resume_cache.get(email_norm)
+            resume_key = (email_norm, item["job"])
+            resume_orm = resume_cache.get(resume_key)
             if resume_orm is None:
                 pdf_bytes = _build_resume_pdf(
                     name=item["name"],
@@ -513,7 +562,7 @@ def seed_if_empty(db: DatabaseSessionFactory, storage: ResumeStoragePort) -> Non
                     skills=item["skills"],
                     education=item["education"],
                 )
-                stored = storage.save(f"{slugify(item['name'])}-resume.pdf", pdf_bytes)
+                stored = storage.save(f"{slugify(item['name'])}-{slugify(item['job'])}-resume.pdf", pdf_bytes)
                 resume_orm = ResumeFileORM(
                     id=new_uuid7(),
                     sha256_hex=stored.sha256_hex,
@@ -526,7 +575,7 @@ def seed_if_empty(db: DatabaseSessionFactory, storage: ResumeStoragePort) -> Non
                     created_at=now - timedelta(days=item["days_ago"]),
                 )
                 session.add(resume_orm)
-                resume_cache[email_norm] = resume_orm
+                resume_cache[resume_key] = resume_orm
 
             session.flush()
             job = job_objs[item["job"]]
@@ -560,6 +609,17 @@ def seed_if_empty(db: DatabaseSessionFactory, storage: ResumeStoragePort) -> Non
             )
             session.add(app_orm)
             session.flush()
+            if db.is_sqlite:
+                upsert_application_fts(
+                    session,
+                    application_id=app_id,
+                    full_name=applicant.full_name,
+                    email=applicant.email_raw,
+                    phone_raw=applicant.phone_raw,
+                    phone_e164=applicant.phone_e164,
+                    cover_letter=app_orm.cover_letter,
+                    extracted_text=resume_orm.extracted_text,
+                )
 
             # Build historical transitions + simulated emails along the stage_path
             prev_stage: PipelineStageORM | None = None

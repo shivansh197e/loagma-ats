@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { AlertTriangle, MessageSquare, FileText, ArrowRight } from 'lucide-react'
 import type { ApplicationSummary, PipelineStage } from '../types/ats'
 import { formatRelativeTime, stageBadgeClasses } from '../utils/format'
@@ -21,6 +21,30 @@ export function KanbanBoardView({
   const [draggedAppId, setDraggedAppId] = useState<string | null>(null)
   const [hoverStageId, setHoverStageId] = useState<string | null>(null)
 
+  const cardsByStage = useMemo(() => {
+    const map = new Map<string, ApplicationSummary[]>()
+    for (const s of stages) map.set(s.id, [])
+    for (const item of items) {
+      const list = map.get(item.current_stage_id)
+      if (list) list.push(item)
+    }
+    return map
+  }, [stages, items])
+
+  const appById = useMemo(() => {
+    const map = new Map<string, ApplicationSummary>()
+    for (const item of items) map.set(item.id, item)
+    return map
+  }, [items])
+
+  const otherStagesByStageId = useMemo(() => {
+    const map = new Map<string, PipelineStage[]>()
+    for (const s of stages) {
+      map.set(s.id, stages.filter((other) => other.id !== s.id))
+    }
+    return map
+  }, [stages])
+
   if (isLoading) {
     return (
       <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-xs text-slate-500">
@@ -32,17 +56,20 @@ export function KanbanBoardView({
   return (
     <div className="flex gap-3.5 overflow-x-auto pb-4">
       {stages.map((stage) => {
-        const cards = items.filter((a) => a.current_stage_id === stage.id)
+        const cards = cardsByStage.get(stage.id) ?? []
+        const otherStages = otherStagesByStageId.get(stage.id) ?? []
         const isDropTarget = hoverStageId === stage.id && draggedAppId !== null
         return (
           <div
             key={stage.id}
             onDragOver={(e) => {
               e.preventDefault()
-              setHoverStageId(stage.id)
+              if (hoverStageId !== stage.id) setHoverStageId(stage.id)
             }}
-            onDragLeave={() => {
-              if (hoverStageId === stage.id) setHoverStageId(null)
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                setHoverStageId(null)
+              }
             }}
             onDrop={(e) => {
               e.preventDefault()
@@ -50,7 +77,7 @@ export function KanbanBoardView({
               const appId = e.dataTransfer.getData('text/plain') || draggedAppId
               setDraggedAppId(null)
               if (!appId) return
-              const app = items.find((a) => a.id === appId)
+              const app = appById.get(appId)
               if (app && app.current_stage_id !== stage.id) {
                 onRequestStageMove(app, stage)
               }
@@ -163,9 +190,7 @@ export function KanbanBoardView({
                         <option value="" disabled>
                           Move →
                         </option>
-                        {stages
-                          .filter((s) => s.id !== app.current_stage_id)
-                          .map((s) => (
+                        {otherStages.map((s) => (
                             <option key={s.id} value={s.id}>
                               {s.name}
                             </option>

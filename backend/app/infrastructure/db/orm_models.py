@@ -164,6 +164,24 @@ class ApplicationORM(Base):
         ),
         Index("ix_applications_job_stage_applied", "job_id", "current_stage_id", "applied_at", "id"),
         Index("ix_applications_status_applied", "status", "applied_at", "id"),
+        Index(
+            "ix_applications_job_stage_active_applied",
+            "job_id",
+            "current_stage_id",
+            "applied_at",
+            "id",
+            sqlite_where=text("archived_at IS NULL"),
+            postgresql_where=text("archived_at IS NULL"),
+        ),
+        Index(
+            "ix_applications_job_stage_entered",
+            "job_id",
+            "stage_entered_at",
+            "id",
+            sqlite_where=text("archived_at IS NULL"),
+            postgresql_where=text("archived_at IS NULL"),
+        ),
+        Index("ix_applications_applicant_applied", "applicant_id", "applied_at"),
     )
 
 
@@ -192,6 +210,8 @@ class StageTransitionORM(Base):
             name="ck_transitions_distinct_stages",
         ),
         Index("ix_transitions_app_time", "application_id", "transitioned_at", "id"),
+        Index("ix_transitions_from_stage", "from_stage_id"),
+        Index("ix_transitions_to_stage", "to_stage_id"),
     )
 
 

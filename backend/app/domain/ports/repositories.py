@@ -48,6 +48,9 @@ class ApplicationReadRepository(Protocol):
     def get_by_id(self, application_id: str) -> Application | None:
         ...
 
+    def get_notification_context(self, application_id: str) -> dict[str, Any] | None:
+        ...
+
     def get_detail(self, application_id: str) -> dict[str, Any] | None:
         ...
 
@@ -98,7 +101,7 @@ class CollaborationRepository(Protocol):
     def list_tags(self, query: str | None = None) -> list[dict[str, Any]]:
         ...
 
-    def create_tag(self, name: str, color_hex: str) -> Tag:
+    def create_tag(self, name: str, color_hex: str) -> dict[str, Any]:
         ...
 
     def delete_tag(self, tag_id: str, force: bool = False) -> None:

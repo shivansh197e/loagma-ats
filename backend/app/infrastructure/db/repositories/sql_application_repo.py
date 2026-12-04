@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from typing import Any
 
-from sqlalchemy import and_, asc, desc, func, or_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import and_, asc, desc, exists, func, literal, or_, select, text, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.domain.builders.query_builder import QuerySpec
 from app.domain.entities.applicant import Applicant
 from app.domain.entities.application import Application
 from app.domain.entities.collaboration import ResumeFile, StageTransition
+from app.domain.entities.stage import StageType
 from app.domain.exceptions import DuplicateApplicationError, NotFoundError, OptimisticLockError
+from app.domain.state.application_state import status_for_stage_type
 from app.infrastructure.db.database import DatabaseSessionFactory
 from app.infrastructure.db.orm_models import (
     ApplicantORM,
@@ -24,6 +27,9 @@ from app.infrastructure.db.orm_models import (
     StageTransitionORM,
     TagORM,
 )
+from app.infrastructure.db.repositories.sql_audit_repo import _escape_like
+
+_FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 
 
 def _to_domain_application(row: ApplicationORM) -> Application:
@@ -43,6 +49,71 @@ def _to_domain_application(row: ApplicationORM) -> Application:
     )
 
 
+def _stage_dict(s: PipelineStageORM) -> dict[str, Any]:
+    return {
+        "id": s.id,
+        "job_id": s.job_id,
+        "name": s.name,
+        "slug": s.slug,
+        "position": s.position,
+        "stage_type": s.stage_type,
+        "is_terminal": s.is_terminal,
+        "is_archived": s.is_archived,
+        "auto_email_template": s.auto_email_template,
+    }
+
+
+def _get_or_create_unique(session, model, column, value, build_fn):
+    existing = session.scalars(select(model).where(column == value)).first()
+    if existing is not None:
+        return existing
+    row = build_fn()
+    try:
+        with session.begin_nested():
+            session.add(row)
+            session.flush()
+        return row
+    except IntegrityError:
+        existing = session.scalars(select(model).where(column == value)).first()
+        assert existing is not None
+        return existing
+
+
+def upsert_application_fts(
+    session,
+    *,
+    application_id: str,
+    full_name: str,
+    email: str,
+    phone_raw: str,
+    phone_e164: str,
+    cover_letter: str | None,
+    extracted_text: str,
+) -> None:
+    """Keep SQLite FTS5 inverted index synchronized for an application row."""
+    digits_tail = phone_e164[-10:] if len(phone_e164) >= 10 else phone_e164
+    phone_doc = f"{phone_raw} {phone_e164} {digits_tail}".strip()
+    session.execute(
+        text("DELETE FROM application_search_fts WHERE application_id = :app_id"),
+        {"app_id": application_id},
+    )
+    session.execute(
+        text(
+            "INSERT INTO application_search_fts "
+            "(application_id, full_name, email, phone, cover_letter, extracted_text) "
+            "VALUES (:app_id, :full_name, :email, :phone, :cover_letter, :extracted_text)"
+        ),
+        {
+            "app_id": application_id,
+            "full_name": full_name,
+            "email": email,
+            "phone": phone_doc,
+            "cover_letter": cover_letter or "",
+            "extracted_text": extracted_text,
+        },
+    )
+
+
 class SqlApplicationRepository:
     """Implements ApplicationReadRepository, ApplicationWriteRepository, and ResumeFileRepository."""
 
@@ -51,21 +122,48 @@ class SqlApplicationRepository:
 
     def has_active_application(self, email_normalized: str, job_id: str) -> bool:
         with self._db.session_scope() as session:
-            count = session.scalar(
-                select(func.count(ApplicationORM.id))
-                .join(ApplicantORM, ApplicantORM.id == ApplicationORM.applicant_id)
-                .where(
-                    ApplicantORM.email_normalized == email_normalized,
-                    ApplicationORM.job_id == job_id,
-                    ApplicationORM.status.notin_(["WITHDRAWN", "ARCHIVED"]),
+            return bool(
+                session.scalar(
+                    select(
+                        exists().where(
+                            ApplicantORM.id == ApplicationORM.applicant_id,
+                            ApplicantORM.email_normalized == email_normalized,
+                            ApplicationORM.job_id == job_id,
+                            ApplicationORM.status.notin_(["WITHDRAWN", "ARCHIVED"]),
+                        )
+                    )
                 )
             )
-            return bool(count and count > 0)
 
     def get_by_id(self, application_id: str) -> Application | None:
         with self._db.session_scope() as session:
             row = session.get(ApplicationORM, application_id)
             return _to_domain_application(row) if row else None
+
+    def get_notification_context(self, application_id: str) -> dict[str, Any] | None:
+        with self._db.session_scope() as session:
+            row = session.execute(
+                select(
+                    ApplicantORM.id,
+                    ApplicantORM.full_name,
+                    ApplicantORM.email_raw,
+                    JobORM.id,
+                    JobORM.title,
+                )
+                .select_from(ApplicationORM)
+                .join(ApplicantORM, ApplicantORM.id == ApplicationORM.applicant_id)
+                .join(JobORM, JobORM.id == ApplicationORM.job_id)
+                .where(ApplicationORM.id == application_id)
+            ).first()
+            if row is None:
+                return None
+            return {
+                "applicant_id": row[0],
+                "full_name": row[1],
+                "email": row[2],
+                "job_id": row[3],
+                "job_title": row[4],
+            }
 
     def get_resume_file(self, resume_file_id: str) -> ResumeFile | None:
         with self._db.session_scope() as session:
@@ -93,60 +191,45 @@ class SqlApplicationRepository:
         initial_transition: StageTransition,
     ) -> Application:
         with self._db.session_scope() as session:
-            existing_app_user = session.scalars(
-                select(ApplicantORM).where(
-                    ApplicantORM.email_normalized == applicant.email_normalized
-                )
-            ).first()
-            if existing_app_user is not None:
-                existing_app_user.full_name = applicant.full_name
-                existing_app_user.phone_e164 = applicant.phone_e164
-                existing_app_user.phone_raw = applicant.phone_raw
-                applicant_id = existing_app_user.id
-            else:
-                session.add(
-                    ApplicantORM(
-                        id=applicant.id,
-                        email_normalized=applicant.email_normalized,
-                        email_raw=applicant.email_raw,
-                        full_name=applicant.full_name,
-                        phone_e164=applicant.phone_e164,
-                        phone_raw=applicant.phone_raw,
-                        created_at=applicant.created_at,
-                    )
-                )
-                applicant_id = applicant.id
+            existing_app_user = _get_or_create_unique(
+                session,
+                ApplicantORM,
+                ApplicantORM.email_normalized,
+                applicant.email_normalized,
+                lambda: ApplicantORM(
+                    id=applicant.id,
+                    email_normalized=applicant.email_normalized,
+                    email_raw=applicant.email_raw,
+                    full_name=applicant.full_name,
+                    phone_e164=applicant.phone_e164,
+                    phone_raw=applicant.phone_raw,
+                    created_at=applicant.created_at,
+                ),
+            )
+            existing_resume = _get_or_create_unique(
+                session,
+                ResumeFileORM,
+                ResumeFileORM.sha256_hex,
+                resume_file.sha256_hex,
+                lambda: ResumeFileORM(
+                    id=resume_file.id,
+                    sha256_hex=resume_file.sha256_hex,
+                    original_filename=resume_file.original_filename,
+                    mime_type=resume_file.mime_type,
+                    size_bytes=resume_file.size_bytes,
+                    storage_backend=resume_file.storage_backend,
+                    storage_key=resume_file.storage_key,
+                    extracted_text=resume_file.extracted_text,
+                    created_at=resume_file.created_at,
+                ),
+            )
 
-            existing_resume = session.scalars(
-                select(ResumeFileORM).where(
-                    ResumeFileORM.sha256_hex == resume_file.sha256_hex
-                )
-            ).first()
-            if existing_resume is not None:
-                resume_file_id = existing_resume.id
-            else:
-                session.add(
-                    ResumeFileORM(
-                        id=resume_file.id,
-                        sha256_hex=resume_file.sha256_hex,
-                        original_filename=resume_file.original_filename,
-                        mime_type=resume_file.mime_type,
-                        size_bytes=resume_file.size_bytes,
-                        storage_backend=resume_file.storage_backend,
-                        storage_key=resume_file.storage_key,
-                        extracted_text=resume_file.extracted_text,
-                        created_at=resume_file.created_at,
-                    )
-                )
-                resume_file_id = resume_file.id
-
-            session.flush()
             app_row = ApplicationORM(
                 id=application.id,
                 job_id=application.job_id,
-                applicant_id=applicant_id,
+                applicant_id=existing_app_user.id,
                 current_stage_id=application.current_stage_id,
-                resume_file_id=resume_file_id,
+                resume_file_id=existing_resume.id,
                 cover_letter=application.cover_letter.raw_value(),
                 source=application.source,
                 status=application.status,
@@ -155,7 +238,20 @@ class SqlApplicationRepository:
                 stage_entered_at=application.stage_entered_at,
                 archived_at=application.archived_at,
             )
-            session.add(app_row)
+            try:
+                with session.begin_nested():
+                    session.add(app_row)
+                    session.flush()
+            except IntegrityError as exc:
+                err_msg = str(exc).lower()
+                if "uq_applications_active_applicant_job" in err_msg or (
+                    "applicant_id" in err_msg and "job_id" in err_msg
+                ) or "unique constraint" in err_msg:
+                    raise DuplicateApplicationError(
+                        "An active application with this email already exists for this job."
+                    ) from exc
+                raise
+
             session.add(
                 StageTransitionORM(
                     id=initial_transition.id,
@@ -167,12 +263,18 @@ class SqlApplicationRepository:
                     transitioned_at=initial_transition.transitioned_at,
                 )
             )
-            try:
-                session.flush()
-            except IntegrityError as exc:
-                raise DuplicateApplicationError(
-                    "An active application with this email already exists for this job."
-                ) from exc
+            if self._db.is_sqlite:
+                upsert_application_fts(
+                    session,
+                    application_id=app_row.id,
+                    full_name=existing_app_user.full_name,
+                    email=existing_app_user.email_raw,
+                    phone_raw=existing_app_user.phone_raw,
+                    phone_e164=existing_app_user.phone_e164,
+                    cover_letter=app_row.cover_letter,
+                    extracted_text=existing_resume.extracted_text,
+                )
+            session.flush()
             return _to_domain_application(app_row)
 
     def update_stage_with_version_check(
@@ -222,47 +324,85 @@ class SqlApplicationRepository:
                 raise NotFoundError("Application not found.")
             stage = session.get(PipelineStageORM, row.current_stage_id)
             assert stage is not None
-            if archived:
-                new_status = "ARCHIVED"
-                archived_at = datetime.now(timezone.utc)
-            else:
-                if stage.stage_type == "HIRED":
-                    new_status = "HIRED"
-                elif stage.stage_type == "REJECTED":
-                    new_status = "REJECTED"
-                elif stage.stage_type == "WITHDRAWN":
-                    new_status = "WITHDRAWN"
-                else:
-                    new_status = "ACTIVE"
-                archived_at = None
-
-            result = session.execute(
-                update(ApplicationORM)
-                .where(
-                    ApplicationORM.id == application_id,
-                    ApplicationORM.version == expected_version,
-                )
-                .values(
-                    status=new_status,
-                    archived_at=archived_at,
-                    version=expected_version + 1,
-                )
+            new_status = (
+                "ARCHIVED"
+                if archived
+                else status_for_stage_type(StageType(stage.stage_type))
             )
+            archived_at = datetime.now(timezone.utc) if archived else None
+
+            try:
+                result = session.execute(
+                    update(ApplicationORM)
+                    .where(
+                        ApplicationORM.id == application_id,
+                        ApplicationORM.version == expected_version,
+                    )
+                    .values(
+                        status=new_status,
+                        archived_at=archived_at,
+                        version=expected_version + 1,
+                    )
+                )
+            except IntegrityError as exc:
+                raise DuplicateApplicationError(
+                    "Cannot restore: another active application already exists for this applicant and job."
+                ) from exc
             if result.rowcount != 1:
                 raise OptimisticLockError()
         detail = self.get_detail(application_id)
         assert detail is not None
         return detail
 
+    def _build_search_filter(self, session, search_text: str):
+        escaped = _escape_like(search_text.lower())
+        pattern = f"%{escaped}%"
+        like_filter = or_(
+            func.lower(ApplicantORM.full_name).like(pattern, escape="\\"),
+            func.lower(ApplicantORM.email_normalized).like(pattern, escape="\\"),
+            func.lower(ApplicantORM.phone_raw).like(pattern, escape="\\"),
+            func.lower(ApplicantORM.phone_e164).like(pattern, escape="\\"),
+            func.lower(func.coalesce(ApplicationORM.cover_letter, "")).like(pattern, escape="\\"),
+            func.lower(ResumeFileORM.extracted_text).like(pattern, escape="\\"),
+        )
+        if not self._db.is_sqlite:
+            return like_filter
+
+        # Use FTS5 inverted index when query consists of clean alphanumeric tokens (min 2 chars)
+        tokens = _FTS_TOKEN_RE.findall(search_text)
+        if tokens and all(len(t) >= 2 for t in tokens) and "%" not in search_text and "_" not in search_text:
+            fts_query = " ".join(f'"{t}"*' for t in tokens)
+            try:
+                matched_ids = [
+                    r[0]
+                    for r in session.execute(
+                        text(
+                            "SELECT application_id FROM application_search_fts "
+                            "WHERE application_search_fts MATCH :q"
+                        ),
+                        {"q": fts_query},
+                    ).all()
+                ]
+                return ApplicationORM.id.in_(matched_ids) if matched_ids else literal(False)
+            except OperationalError:
+                return like_filter
+        return like_filter
+
     def search(self, spec: QuerySpec) -> dict[str, Any]:
         with self._db.session_scope() as session:
+            has_cl_expr = (
+                func.length(func.trim(func.coalesce(ApplicationORM.cover_letter, ""))) > 0
+            ).label("has_cover_letter")
+
             base_stmt = (
                 select(
                     ApplicationORM,
                     ApplicantORM,
                     JobORM,
                     PipelineStageORM,
-                    ResumeFileORM,
+                    ResumeFileORM.id.label("resume_id"),
+                    ResumeFileORM.original_filename.label("resume_filename"),
+                    has_cl_expr,
                 )
                 .join(ApplicantORM, ApplicantORM.id == ApplicationORM.applicant_id)
                 .join(JobORM, JobORM.id == ApplicationORM.job_id)
@@ -284,23 +424,17 @@ class SqlApplicationRepository:
             if spec.applied_to:
                 filters.append(ApplicationORM.applied_at <= spec.applied_to)
             if spec.search_text:
-                pattern = f"%{spec.search_text.lower()}%"
-                filters.append(
-                    or_(
-                        func.lower(ApplicantORM.full_name).like(pattern),
-                        func.lower(ApplicantORM.email_normalized).like(pattern),
-                        func.lower(ApplicantORM.phone_raw).like(pattern),
-                        func.lower(func.coalesce(ApplicationORM.cover_letter, "")).like(pattern),
-                        func.lower(ResumeFileORM.extracted_text).like(pattern),
-                    )
-                )
+                filters.append(self._build_search_filter(session, spec.search_text))
             if spec.tag_ids:
                 if spec.tag_mode == "AND":
                     subq = (
                         select(ApplicationTagORM.application_id)
                         .where(ApplicationTagORM.tag_id.in_(spec.tag_ids))
                         .group_by(ApplicationTagORM.application_id)
-                        .having(func.count(func.distinct(ApplicationTagORM.tag_id)) == len(set(spec.tag_ids)))
+                        .having(
+                            func.count(func.distinct(ApplicationTagORM.tag_id))
+                            == len(set(spec.tag_ids))
+                        )
                     )
                     filters.append(ApplicationORM.id.in_(subq))
                 else:
@@ -313,9 +447,16 @@ class SqlApplicationRepository:
             if where_clause is not None:
                 base_stmt = base_stmt.where(where_clause)
 
-            total = session.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0
+            count_stmt = (
+                select(func.count(ApplicationORM.id))
+                .select_from(ApplicationORM)
+                .join(ApplicantORM, ApplicantORM.id == ApplicationORM.applicant_id)
+                .join(ResumeFileORM, ResumeFileORM.id == ApplicationORM.resume_file_id)
+            )
+            if where_clause is not None:
+                count_stmt = count_stmt.where(where_clause)
+            total = session.scalar(count_stmt) or 0
 
-            # Metrics scoped to job_id & archive toggle
             metric_stmt = select(
                 ApplicationORM.status,
                 PipelineStageORM.slug,
@@ -352,10 +493,12 @@ class SqlApplicationRepository:
             ).all()
 
             app_ids = [r[0].id for r in rows]
-            applicant_ids = [r[1].id for r in rows]
+            applicant_ids = list({r[1].id for r in rows})
 
             tags_by_app: dict[str, list[dict[str, Any]]] = {}
-            note_counts_by_app: dict[str, int] = {}
+            wide_counts: dict[str, int] = {}
+            app_counts: dict[str, int] = {}
+
             if app_ids:
                 tag_rows = session.execute(
                     select(ApplicationTagORM.application_id, TagORM)
@@ -373,30 +516,33 @@ class SqlApplicationRepository:
                         }
                     )
 
-                # Count notes scoped to app OR applicant-wide
-                notes = session.execute(
-                    select(NoteORM.applicant_id, NoteORM.application_id)
+                note_rows = session.execute(
+                    select(
+                        NoteORM.applicant_id,
+                        NoteORM.application_id,
+                        func.count(NoteORM.id),
+                    )
                     .where(
                         NoteORM.deleted_at.is_(None),
                         NoteORM.applicant_id.in_(applicant_ids),
                     )
+                    .group_by(NoteORM.applicant_id, NoteORM.application_id)
                 ).all()
-                for app, applicant, *_ in rows:
-                    note_counts_by_app[app.id] = sum(
-                        1
-                        for n_applicant_id, n_app_id in notes
-                        if n_applicant_id == applicant.id
-                        and (n_app_id is None or n_app_id == app.id)
-                    )
+                for n_applicant_id, n_app_id, cnt in note_rows:
+                    if n_app_id is None:
+                        wide_counts[n_applicant_id] = wide_counts.get(n_applicant_id, 0) + cnt
+                    else:
+                        app_counts[n_app_id] = app_counts.get(n_app_id, 0) + cnt
 
             items = []
-            for app, applicant, job, stage, resume in rows:
+            for app, applicant, job, stage, resume_id, resume_filename, has_cl in rows:
+                note_count = wide_counts.get(applicant.id, 0) + app_counts.get(app.id, 0)
                 items.append(
                     {
                         "stage_entered_at": app.stage_entered_at.isoformat(),
                         "is_terminal": stage.is_terminal,
                         "tags": tags_by_app.get(app.id, []),
-                        "note_count": note_counts_by_app.get(app.id, 0),
+                        "note_count": note_count,
                         "base": {
                             "id": app.id,
                             "job_id": job.id,
@@ -411,9 +557,9 @@ class SqlApplicationRepository:
                             "current_stage_slug": stage.slug,
                             "current_stage_type": stage.stage_type,
                             "is_terminal": stage.is_terminal,
-                            "resume_file_id": resume.id,
-                            "resume_filename": resume.original_filename,
-                            "has_cover_letter": bool(app.cover_letter and app.cover_letter.strip()),
+                            "resume_file_id": resume_id,
+                            "resume_filename": resume_filename,
+                            "has_cover_letter": bool(has_cl),
                             "status": app.status,
                             "version": app.version,
                             "applied_at": app.applied_at.isoformat(),
@@ -445,21 +591,13 @@ class SqlApplicationRepository:
 
             app, applicant, job, stage, resume = row
 
-            job_stages = session.scalars(
+            all_job_stages = session.scalars(
                 select(PipelineStageORM)
-                .where(
-                    PipelineStageORM.job_id == job.id,
-                    PipelineStageORM.is_archived.is_(False),
-                )
+                .where(PipelineStageORM.job_id == job.id)
                 .order_by(PipelineStageORM.position.asc())
             ).all()
-
-            all_stages_map = {
-                s.id: s
-                for s in session.scalars(
-                    select(PipelineStageORM).where(PipelineStageORM.job_id == job.id)
-                ).all()
-            }
+            job_stages = [s for s in all_job_stages if not s.is_archived]
+            all_stages_map = {s.id: s for s in all_job_stages}
 
             tags = [
                 {
@@ -594,29 +732,8 @@ class SqlApplicationRepository:
                     "department": job.department,
                     "status": job.status,
                 },
-                "current_stage": {
-                    "id": stage.id,
-                    "name": stage.name,
-                    "slug": stage.slug,
-                    "position": stage.position,
-                    "stage_type": stage.stage_type,
-                    "is_terminal": stage.is_terminal,
-                    "auto_email_template": stage.auto_email_template,
-                },
-                "job_stages": [
-                    {
-                        "id": s.id,
-                        "job_id": s.job_id,
-                        "name": s.name,
-                        "slug": s.slug,
-                        "position": s.position,
-                        "stage_type": s.stage_type,
-                        "is_terminal": s.is_terminal,
-                        "is_archived": s.is_archived,
-                        "auto_email_template": s.auto_email_template,
-                    }
-                    for s in job_stages
-                ],
+                "current_stage": _stage_dict(stage),
+                "job_stages": [_stage_dict(s) for s in job_stages],
                 "resume": {
                     "id": resume.id,
                     "original_filename": resume.original_filename,

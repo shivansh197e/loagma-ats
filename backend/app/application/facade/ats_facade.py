@@ -34,6 +34,11 @@ class ApplicationAdminFacade:
     ) -> dict[str, Any]:
         return self._intake.submit_public_application(payload, actor_name=actor_name)
 
+    def generate_sample_resume(
+        self, name: str, role: str, email: str, phone: str
+    ) -> bytes:
+        return self._intake.generate_sample_resume(name, role, email, phone)
+
     # Jobs & Pipeline Stages
     def list_jobs(
         self, status: str | None = None, department: str | None = None

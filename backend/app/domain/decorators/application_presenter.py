@@ -57,15 +57,17 @@ class StaleAlertDecorator(ApplicationViewDecorator):
         stage_entered_at: datetime,
         is_terminal: bool,
         threshold_days: int = 7,
+        is_archived: bool = False,
     ) -> None:
         super().__init__(wrapped)
         self._stage_entered_at = stage_entered_at
         self._is_terminal = is_terminal
         self._threshold_days = threshold_days
+        self._is_archived = is_archived
 
     def render(self) -> dict[str, Any]:
         data = self._wrapped.render()
-        if self._is_terminal:
+        if self._is_terminal or self._is_archived:
             data["is_stale"] = False
             data["days_in_stage"] = 0
             return data

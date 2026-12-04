@@ -76,6 +76,10 @@ This document captures the explicit product, data-model, architectural, and scop
 3. **Patterns Intentionally Deferred (Judgment Call)**
    - *Composite, Bridge, Flyweight, Prototype, Iterator, Mediator, and Visitor* were consciously skipped for this 3-day build because flat departments, single-dimension adapter swaps, normalized SQLite storage, and `InMemoryEventBus` fully satisfy Loagma's current scale without speculative complexity.
 
+4. **Performance & Resource Bounds**
+   - **SQLite FTS5 Inverted Index & WAL Tuning**: `application_search_fts` indexes candidate `full_name`, `email`, `phone` (raw + E.164), `cover_letter`, and bounded extracted PDF text (`16,000` chars) for $O(k \log V + M)$ search, falling back to escaped `LIKE` queries for wildcard/special-character inputs. Connections enable `WAL`, `synchronous=NORMAL`, `cache_size=-64000`, and `temp_store=MEMORY`.
+   - **Bounded In-Memory Caches (`OrderedDict` + `deque`)**: `CommandHistory` caps undo tracking at `500` LRU applications × `10` moves (`deque(maxlen=10)`), and `ResumePreviewProxy` enforces a `64`-entry / `64 MB` byte-capped LRU cache.
+
 ---
 
 ## 4. Explicit Scope Trade-Offs (Per Brief)
