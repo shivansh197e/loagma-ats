@@ -1,11 +1,12 @@
 import React, { useState } from 'react'
-import { CheckCircle2, FileUp, Sparkles } from 'lucide-react'
+import { ArrowRight, CheckCircle2, FileText, FileUp, Sparkles, X } from 'lucide-react'
 import type { Job } from '../types/ats'
 import {
   ApiError,
   fetchSampleResumeFile,
   submitPublicApplication,
 } from '../api/client'
+import { formatFileSize } from '../utils/format'
 import { useToast } from './ToastProvider'
 
 interface PublicApplySimulatorPageProps {
@@ -31,6 +32,13 @@ const SAMPLE_CANDIDATES = [
   },
 ]
 
+function isPdfFile(file: File): boolean {
+  return (
+    file.type === 'application/pdf' ||
+    file.name.toLowerCase().endsWith('.pdf')
+  )
+}
+
 export function PublicApplySimulatorPage({
   jobs,
   onCreated,
@@ -43,15 +51,31 @@ export function PublicApplySimulatorPage({
   const [phone, setPhone] = useState('')
   const [coverLetter, setCoverLetter] = useState('')
   const [resumeFile, setResumeFile] = useState<File | null>(null)
+  const [isDragOver, setIsDragOver] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [filling, setFilling] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [createdApp, setCreatedApp] = useState<{ id: string; jobId: string } | null>(null)
+  const [createdApp, setCreatedApp] = useState<{
+    id: string
+    jobId: string
+    candidateName: string
+  } | null>(null)
 
   const effectiveJobId = jobId || jobs[0]?.id || ''
   const selectedJob = jobs.find((j) => j.id === effectiveJobId)
 
+  function handleSelectPdfFile(file: File | null) {
+    if (!file) return
+    if (!isPdfFile(file)) {
+      setErrorMsg('Please attach a valid PDF resume (.pdf).')
+      return
+    }
+    setErrorMsg(null)
+    setResumeFile(file)
+  }
+
   async function handleFillSample() {
+    setCreatedApp(null)
     setFilling(true)
     setErrorMsg(null)
     try {
@@ -79,6 +103,7 @@ export function PublicApplySimulatorPage({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+    setCreatedApp(null)
     setErrorMsg(null)
     if (!resumeFile) {
       setErrorMsg('Please attach a PDF resume before submitting.')
@@ -96,7 +121,11 @@ export function PublicApplySimulatorPage({
         fd.append('cover_letter', coverLetter.trim())
       }
       const created = await submitPublicApplication(fd)
-      setCreatedApp({ id: created.id, jobId: created.job.id })
+      setCreatedApp({
+        id: created.id,
+        jobId: created.job.id,
+        candidateName: created.applicant.full_name,
+      })
       setName('')
       setEmail('')
       setPhone('')
@@ -119,149 +148,229 @@ export function PublicApplySimulatorPage({
   }
 
   return (
-    <div className="mx-auto max-w-2xl py-4">
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
-          <div>
-            <span className="inline-block rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
-              loagma.com/careers/ Simulator
+    <div className="mx-auto max-w-3xl py-2 sm:py-4">
+      <div className="mb-5 rounded-[14px] border border-[#e8e4d4] bg-[radial-gradient(ellipse_at_top,_rgba(234,186,50,0.22),_rgba(215,203,117,0.14)_45%,_#fafaf7_80%)] px-6 py-7 shadow-loagma-sm">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="max-w-xl">
+            <span className="inline-flex items-center rounded-full border border-[#eaba32]/60 bg-[#fdf4d6] px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6b4a00]">
+              LOAGMA CAREERS · PUBLIC FORM SIMULATOR
             </span>
-            <h1 className="mt-1.5 text-lg font-semibold text-slate-900">
-              Public Careers Application Intake
+            <h1 className="mt-3 font-serif text-2xl font-semibold tracking-tight text-[#702003] sm:text-3xl">
+              Apply to Build Loagma
             </h1>
-            <p className="text-xs text-slate-500">
-              Mirrors Loagma&apos;s public careers form (`POST /api/v1/public/applications`)
-              and auto-logs an acknowledgement email to the Outbox.
+            <p className="mt-1.5 text-xs leading-relaxed text-[#5c5648] sm:text-sm">
+              Mirrors Loagma&apos;s public careers intake (
+              <code className="rounded bg-[#f2efe4] px-1.5 py-0.5 font-mono text-[11px] text-[#702003]">
+                POST /api/v1/public/applications
+              </code>
+              ) and automatically logs a simulated acknowledgement email to the Outbox.
             </p>
           </div>
           <button
             type="button"
             disabled={filling}
             onClick={handleFillSample}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#eaba32] px-3.5 py-2 text-xs font-semibold text-[#1a1611] shadow-loagma-sm transition-colors hover:bg-[#d9a81f] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Sparkles className="h-3.5 w-3.5" />
             {filling ? 'Generating PDF...' : 'Fill Sample Candidate'}
           </button>
         </div>
+      </div>
 
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">
-              Role Applied To
-            </label>
-            <select
-              value={effectiveJobId}
-              onChange={(e) => setJobId(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-            >
-              {jobs.map((j) => (
-                <option key={j.id} value={j.id}>
-                  {j.title} ({j.department})
-                </option>
-              ))}
-            </select>
-          </div>
-
+      <div className="rounded-[14px] border border-[#e8e4d4] border-t-[3px] border-t-[#eaba32] bg-white p-6 shadow-loagma-drawer">
+        <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="apply-role"
+                className="mb-1.5 block text-xs font-semibold text-[#1a1611]"
+              >
+                Role Applied To
+              </label>
+              <select
+                id="apply-role"
+                value={effectiveJobId}
+                onChange={(e) => setJobId(e.target.value)}
+                className="w-full rounded-[8px] border border-[#e8e4d4] bg-[#fafaf7] px-3 py-2 text-xs font-medium text-[#1a1611] focus:border-[#eaba32] focus:bg-white focus:outline-none"
+              >
+                {jobs.map((j) => (
+                  <option key={j.id} value={j.id}>
+                    {j.title} ({j.department})
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">
-                Full Name *
+              <label
+                htmlFor="apply-name"
+                className="mb-1.5 block text-xs font-semibold text-[#1a1611]"
+              >
+                Full Name <span className="text-[#9b2c20]">*</span>
               </label>
               <input
+                id="apply-name"
                 required
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Meera Nair"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                className="w-full rounded-[8px] border border-[#e8e4d4] bg-[#fafaf7] px-3 py-2 text-xs text-[#1a1611] placeholder:text-[#8a8372] focus:border-[#eaba32] focus:bg-white focus:outline-none"
               />
             </div>
+
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">
-                Email Address *
+              <label
+                htmlFor="apply-email"
+                className="mb-1.5 block text-xs font-semibold text-[#1a1611]"
+              >
+                Email Address <span className="text-[#9b2c20]">*</span>
               </label>
               <input
+                id="apply-email"
                 required
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="meera@example.in"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                className="w-full rounded-[8px] border border-[#e8e4d4] bg-[#fafaf7] px-3 py-2 text-xs text-[#1a1611] placeholder:text-[#8a8372] focus:border-[#eaba32] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="apply-phone"
+                className="mb-1.5 block text-xs font-semibold text-[#1a1611]"
+              >
+                Phone Number <span className="text-[#9b2c20]">*</span>
+              </label>
+              <input
+                id="apply-phone"
+                required
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+91 98860 44123"
+                className="w-full rounded-[8px] border border-[#e8e4d4] bg-[#fafaf7] px-3 py-2 text-xs tabular-nums text-[#1a1611] placeholder:text-[#8a8372] focus:border-[#eaba32] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-xs font-semibold text-[#1a1611]">
+                Resume (PDF only, max 10 MB) <span className="text-[#9b2c20]">*</span>
+              </label>
+              <label
+                onDragEnter={(e) => {
+                  e.preventDefault()
+                  setIsDragOver(true)
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  if (!isDragOver) setIsDragOver(true)
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                    setIsDragOver(false)
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  setIsDragOver(false)
+                  const dropped = e.dataTransfer.files?.[0] ?? null
+                  handleSelectPdfFile(dropped)
+                }}
+                className={`flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-[12px] border-2 border-dashed px-4 py-3.5 text-xs transition-colors ${
+                  isDragOver
+                    ? 'border-[#702003] bg-[#fbeae5]/60'
+                    : 'border-[#d7cb75] bg-[#faf7ec] hover:border-[#702003]/50'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2.5 text-[#5c5648]">
+                  <FileUp className="h-4 w-4 shrink-0 text-[#702003]" />
+                  {resumeFile ? (
+                    <span className="inline-flex min-w-0 items-center gap-2 rounded-[8px] border border-[#d7cb75] bg-white px-2.5 py-1 text-xs">
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-[#702003]" />
+                      <span className="truncate font-semibold text-[#1a1611]">
+                        {resumeFile.name}
+                      </span>
+                      <span className="shrink-0 tabular-nums text-[11px] text-[#6e6859]">
+                        {formatFileSize(resumeFile.size)}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Remove attached PDF"
+                        onClick={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          setResumeFile(null)
+                        }}
+                        className="rounded p-0.5 text-[#6e6859] hover:bg-[#fdecec] hover:text-[#9b2c20]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ) : (
+                    <span>
+                      Drop a PDF resume here, browse, or click &ldquo;Fill Sample Candidate&rdquo;
+                    </span>
+                  )}
+                </span>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleSelectPdfFile(e.target.files?.[0] ?? null)
+                    e.currentTarget.value = ''
+                  }}
+                />
+                <span className="shrink-0 rounded-[8px] border border-[#e8e4d4] bg-white px-3 py-1 text-[11px] font-semibold text-[#1a1611] shadow-loagma-sm">
+                  Browse PDF
+                </span>
+              </label>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="apply-cover-letter"
+                className="mb-1.5 block text-xs font-semibold text-[#1a1611]"
+              >
+                Cover Letter <span className="font-normal text-[#6e6859]">(Optional)</span>
+              </label>
+              <textarea
+                id="apply-cover-letter"
+                rows={3}
+                value={coverLetter}
+                onChange={(e) => setCoverLetter(e.target.value)}
+                placeholder="Why are you excited about building with Loagma?"
+                className="w-full rounded-[8px] border border-[#e8e4d4] bg-[#fafaf7] px-3 py-2 text-xs text-[#1a1611] placeholder:text-[#8a8372] focus:border-[#eaba32] focus:bg-white focus:outline-none"
               />
             </div>
           </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">
-              Phone Number *
-            </label>
-            <input
-              required
-              type="tel"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="+91 98860 44123"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">
-              Resume (PDF only, max 10 MB) *
-            </label>
-            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-4 py-3 text-xs hover:border-indigo-400 hover:bg-indigo-50/30">
-              <span className="flex items-center gap-2 text-slate-600">
-                <FileUp className="h-4 w-4 text-indigo-600" />
-                {resumeFile ? (
-                  <span className="font-semibold text-slate-900">{resumeFile.name}</span>
-                ) : (
-                  <span>Choose a PDF file or click &ldquo;Fill Sample Candidate&rdquo;</span>
-                )}
-              </span>
-              <input
-                type="file"
-                accept="application/pdf,.pdf"
-                className="hidden"
-                onChange={(e) => setResumeFile(e.target.files?.[0] ?? null)}
-              />
-              <span className="rounded-md bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 border border-slate-200">
-                Browse
-              </span>
-            </label>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">
-              Cover Letter <span className="text-slate-400">(Optional)</span>
-            </label>
-            <textarea
-              rows={3}
-              value={coverLetter}
-              onChange={(e) => setCoverLetter(e.target.value)}
-              placeholder="Why are you excited about building with Loagma?"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-            />
-          </div>
-
           {errorMsg && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+            <div
+              role="alert"
+              className="rounded-[10px] border border-[#c0392b]/35 bg-[#fdecec] px-3.5 py-2.5 text-xs font-medium text-[#9b2c20]"
+            >
               {errorMsg}
             </div>
           )}
 
           {createdApp && (
-            <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
-              <span className="inline-flex items-center gap-2 font-medium">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                Application ingested & simulated acknowledgement email logged!
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#17a589]/40 bg-[#e6f7f3] px-4 py-3 text-xs text-[#0d6e5b]">
+              <span className="inline-flex items-center gap-2 font-semibold">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-[#17a589]" />
+                Application ingested for {createdApp.candidateName} &amp; simulated acknowledgement email logged!
               </span>
               <button
                 type="button"
                 onClick={() => onSubmitted(createdApp.id, createdApp.jobId)}
-                className="rounded-lg bg-emerald-700 px-3 py-1 font-semibold text-white hover:bg-emerald-800"
+                className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#0d6e5b] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#095244]"
               >
-                Inspect in Drawer →
+                Inspect in Admin Drawer
+                <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
@@ -270,7 +379,7 @@ export function PublicApplySimulatorPage({
             <button
               type="submit"
               disabled={submitting}
-              className="rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
+              className="rounded-[8px] bg-[#702003] px-5 py-2.5 text-xs font-semibold text-white shadow-loagma-sm transition-colors hover:bg-[#541702] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting ? 'Submitting...' : 'Submit Application'}
             </button>

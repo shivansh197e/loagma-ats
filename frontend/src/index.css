@@ -2,13 +2,56 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --loagma-canvas: #fafaf7;
+  --loagma-surface: #ffffff;
+  --loagma-soft: #faf7ec;
+  --loagma-stone: #f2efe4;
+  --loagma-border-default: #e8e4d4;
+  --loagma-border-strong: #d7cb75;
+  --loagma-divider: #f0ece0;
+
+  --loagma-maroon: #702003;
+  --loagma-maroon-hover: #541702;
+  --loagma-maroon-soft: #fbeae5;
+  --loagma-gold: #eaba32;
+  --loagma-gold-hover: #d9a81f;
+  --loagma-gold-soft: #fdf4d6;
+  --loagma-gold-ink: #6b4a00;
+  --loagma-khaki: #d7cb75;
+  --loagma-khaki-soft: #f4f0d8;
+  --loagma-khaki-ink: #4d462e;
+
+  --loagma-ink: #1a1611;
+  --loagma-ink-secondary: #5c5648;
+  --loagma-ink-muted: #6e6859;
+  --loagma-ink-subtle: #8a8372;
+
+  --loagma-success: #17a589;
+  --loagma-success-soft: #e6f7f3;
+  --loagma-success-ink: #0d6e5b;
+  --loagma-danger: #c0392b;
+  --loagma-danger-hover: #a32e22;
+  --loagma-danger-soft: #fdecec;
+  --loagma-danger-ink: #9b2c20;
+  --loagma-warning: #b45309;
+  --loagma-warning-soft: #fef3c7;
+  --loagma-warning-ink: #92400e;
+}
+
 @layer base {
   body {
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background-color: var(--loagma-canvas);
+    color: var(--loagma-ink);
+  }
+
+  *:focus-visible {
+    @apply outline-none ring-2 ring-[#eaba32]/70 ring-offset-2;
   }
 }
 
-/* Subtle custom scrollbars for Kanban columns & drawers */
+/* Global subtle warm scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -17,9 +60,46 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: #d7cb75;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #b8a856;
+}
+
+/* Dedicated warm scrollbar for Kanban board & horizontal scrollers */
+.loagma-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #d7cb75 #faf7ec;
+}
+.loagma-scrollbar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.loagma-scrollbar::-webkit-scrollbar-track {
+  background: #faf7ec;
+  border-radius: 9999px;
+}
+.loagma-scrollbar::-webkit-scrollbar-thumb {
+  background: #d7cb75;
+  border-radius: 9999px;
+}
+.loagma-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #b8a856;
+}
+
+/* Warm parchment skeleton shimmer */
+@keyframes loagmaShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.loagma-shimmer {
+  background: linear-gradient(90deg, #f2efe4 0%, #faf7ec 50%, #f2efe4 100%);
+  background-size: 200% 100%;
+  animation: loagmaShimmer 1.6s ease-in-out infinite;
 }

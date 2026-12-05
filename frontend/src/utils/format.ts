@@ -29,14 +29,56 @@ export function formatFileSize(bytes: number): string {
 }
 
 export function stageBadgeClasses(stageType: StageType | string, slug?: string): string {
-  if (stageType === 'HIRED') return 'bg-emerald-50 text-emerald-700 border-emerald-200'
+  if (stageType === 'HIRED') return 'bg-[#e6f7f3] text-[#0d6e5b] border-[#17a589]/40'
   if (stageType === 'REJECTED' || stageType === 'WITHDRAWN') {
-    return 'bg-rose-50 text-rose-700 border-rose-200'
+    return 'bg-[#fdecec] text-[#9b2c20] border-[#c0392b]/35'
   }
-  if (slug?.includes('offer')) return 'bg-amber-50 text-amber-800 border-amber-200'
-  if (stageType === 'APPLIED') return 'bg-slate-100 text-slate-700 border-slate-200'
-  return 'bg-indigo-50 text-indigo-700 border-indigo-200'
+  if (slug?.includes('offer')) return 'bg-[#fdf4d6] text-[#6b4a00] border-[#eaba32]/60'
+  if (stageType === 'APPLIED') return 'bg-[#f2efe4] text-[#4d462e] border-[#d7cb75]/60'
+  return 'bg-[#fbeae5] text-[#702003] border-[#702003]/25'
 }
+
+export function stageDotColor(stageType: StageType | string, slug?: string): string {
+  if (stageType === 'HIRED') return '#17a589'
+  if (stageType === 'REJECTED' || stageType === 'WITHDRAWN') return '#c0392b'
+  if (slug?.includes('offer')) return '#b8860b'
+  if (stageType === 'APPLIED') return '#8a8372'
+  return '#702003'
+}
+
+export function getInitials(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean)
+  if (parts.length === 0) return '?'
+  if (parts.length === 1) return parts[0].charAt(0).toUpperCase()
+  return (parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase()
+}
+
+const AVATAR_PALETTES = [
+  'bg-[#fbeae5] text-[#702003]',
+  'bg-[#fdf4d6] text-[#6b4a00]',
+  'bg-[#f4f0d8] text-[#4d462e]',
+  'bg-[#e6f7f3] text-[#0d6e5b]',
+  'bg-[#f2efe4] text-[#5c5648]',
+]
+
+export function getAvatarClasses(seed: string): string {
+  let hash = 0
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0
+  }
+  return AVATAR_PALETTES[Math.abs(hash) % AVATAR_PALETTES.length]
+}
+
+export const LOAGMA_TAG_COLORS: string[] = [
+  '#702003',
+  '#b8860b',
+  '#17a589',
+  '#c0392b',
+  '#b45309',
+  '#4d462e',
+  '#6b4a00',
+  '#5c5648',
+]
 
 export const EMAIL_TEMPLATE_PREVIEW: Record<string, { subject: string; summary: string }> = {
   applied_ack: {

@@ -31,6 +31,8 @@ import { TopNavbar } from './components/TopNavbar'
 import { useDebouncedValue, useUrlWorkspaceState } from './hooks/useWorkspaceState'
 import type { ApplicationSummary, Job, PipelineStage } from './types/ats'
 
+type MetricFilterKey = 'total' | 'active' | 'offer' | 'hired' | 'rejected'
+
 interface PendingMove {
   applicationId: string
   candidateName: string
@@ -46,6 +48,7 @@ function WorkspaceApp() {
   const [urlState, patchUrl] = useUrlWorkspaceState()
   const [searchDraft, setSearchDraft] = useState(urlState.q)
   const debouncedQ = useDebouncedValue(searchDraft, 250)
+  const [metricFilter, setMetricFilter] = useState<MetricFilterKey>('total')
   const [outboxOpen, setOutboxOpen] = useState(false)
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null)
   const [moveError, setMoveError] = useState<string | null>(null)
@@ -78,6 +81,15 @@ function WorkspaceApp() {
   const selectedJob = urlState.jobId ? jobById.get(urlState.jobId) : undefined
   const activeStages = selectedJob?.stages ?? []
 
+  const statusParam =
+    metricFilter === 'active' || metricFilter === 'offer'
+      ? 'ACTIVE'
+      : metricFilter === 'hired'
+        ? 'HIRED'
+        : metricFilter === 'rejected'
+          ? 'REJECTED'
+          : undefined
+
   const appsQuery = useQuery({
     queryKey: [
       'applications',
@@ -85,6 +97,8 @@ function WorkspaceApp() {
         q: urlState.q,
         jobId: urlState.jobId,
         stageId: urlState.stageId,
+        status: statusParam ?? '',
+        metricFilter,
         tags: urlState.tags,
         tagMode: urlState.tagMode,
         includeArchived: urlState.includeArchived,
@@ -96,12 +110,21 @@ function WorkspaceApp() {
         q: urlState.q || undefined,
         job_id: urlState.jobId || undefined,
         stage_id: urlState.stageId || undefined,
+        status: statusParam,
         tags: urlState.tags,
         tag_mode: urlState.tagMode,
         include_archived: urlState.includeArchived,
         sort: urlState.sort,
       }),
   })
+
+  const displayedItems = useMemo(() => {
+    const items = appsQuery.data?.items ?? []
+    if (metricFilter === 'offer') {
+      return items.filter((item) => item.current_stage_slug.includes('offer'))
+    }
+    return items
+  }, [appsQuery.data?.items, metricFilter])
 
   const detailQuery = useQuery({
     queryKey: ['application', urlState.appId],
@@ -184,10 +207,30 @@ function WorkspaceApp() {
   })
 
   function handleSelectJob(jobId: string) {
+    setMetricFilter('total')
     patchUrl({
       jobId,
       stageId: '',
       view: jobId ? urlState.view : 'table',
+    })
+  }
+
+  function handleSelectMetric(key: MetricFilterKey) {
+    const next = key === metricFilter || key === 'total' ? 'total' : key
+    setMetricFilter(next)
+    if (next !== 'total' && urlState.stageId) {
+      patchUrl({ stageId: '' })
+    }
+  }
+
+  function handleClearAll() {
+    setSearchDraft('')
+    setMetricFilter('total')
+    patchUrl({
+      q: '',
+      stageId: '',
+      tags: [],
+      includeArchived: false,
     })
   }
 
@@ -237,7 +280,7 @@ function WorkspaceApp() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-[#fafaf7] text-[#1a1611]">
       <TopNavbar
         jobs={jobs}
         selectedJobId={urlState.jobId}
@@ -251,7 +294,7 @@ function WorkspaceApp() {
         }}
       />
 
-      <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 space-y-4">
+      <main className="mx-auto max-w-[1440px] space-y-4 px-4 py-5 sm:px-6">
         {urlState.tab === 'apply' ? (
           <PublicApplySimulatorPage
             jobs={jobs}
@@ -266,6 +309,8 @@ function WorkspaceApp() {
             <PipelineMetricsStrip
               metrics={metrics}
               jobTitle={selectedJob?.title}
+              activeMetric={metricFilter}
+              onSelectMetric={handleSelectMetric}
             />
 
             <FilterToolbar
@@ -275,7 +320,10 @@ function WorkspaceApp() {
               onViewChange={handleViewChange}
               stages={activeStages}
               selectedStageId={urlState.stageId}
-              onStageChange={(stageId) => patchUrl({ stageId })}
+              onStageChange={(stageId) => {
+                if (stageId) setMetricFilter('total')
+                patchUrl({ stageId })
+              }}
               allTags={tagsQuery.data ?? []}
               selectedTagIds={urlState.tags}
               tagMode={urlState.tagMode}
@@ -287,6 +335,7 @@ function WorkspaceApp() {
                     : [...urlState.tags, tagId],
                 })
               }}
+              onClearTags={() => patchUrl({ tags: [] })}
               onTagModeChange={(tagMode) => patchUrl({ tagMode })}
               sort={urlState.sort}
               onSortChange={(sort) => patchUrl({ sort })}
@@ -294,30 +343,27 @@ function WorkspaceApp() {
               onIncludeArchivedChange={(includeArchived) =>
                 patchUrl({ includeArchived })
               }
-              onClearAll={() => {
-                setSearchDraft('')
-                patchUrl({
-                  q: '',
-                  stageId: '',
-                  tags: [],
-                  includeArchived: false,
-                })
-              }}
+              activeMetric={metricFilter !== 'total' ? metricFilter : undefined}
+              onClearMetric={() => setMetricFilter('total')}
+              searchShortcutDisabled={Boolean(urlState.appId || pendingMove || outboxOpen)}
+              onClearAll={handleClearAll}
             />
 
             {urlState.view === 'kanban' && selectedJob ? (
               <KanbanBoardView
                 stages={activeStages}
-                items={appsQuery.data?.items ?? []}
+                items={displayedItems}
                 isLoading={appsQuery.isLoading}
                 onSelectApplication={(appId) => patchUrl({ appId })}
                 onRequestStageMove={openMoveFromSummary}
               />
             ) : (
               <ApplicationsTableView
-                items={appsQuery.data?.items ?? []}
+                items={displayedItems}
                 isLoading={appsQuery.isLoading}
+                selectedAppId={urlState.appId}
                 onSelectApplication={(appId) => patchUrl({ appId })}
+                onClearFilters={handleClearAll}
               />
             )}
           </>
@@ -330,6 +376,7 @@ function WorkspaceApp() {
           detail={detailQuery.data}
           isLoading={detailQuery.isLoading}
           isError={detailQuery.isError}
+          disableEscape={Boolean(pendingMove)}
           allTags={tagsQuery.data ?? []}
           onClose={() => patchUrl({ appId: '' })}
           onSelectApplication={(appId) => patchUrl({ appId })}

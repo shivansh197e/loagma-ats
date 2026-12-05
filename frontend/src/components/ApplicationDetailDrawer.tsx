@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive,
   ArchiveRestore,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   Download,
   ExternalLink,
   FileText,
@@ -12,6 +14,7 @@ import {
   Mail,
   MessageSquare,
   Pencil,
+  Phone,
   Pin,
   Plus,
   RotateCcw,
@@ -25,6 +28,7 @@ import { getResumeUrl } from '../api/client'
 import {
   formatDateTime,
   formatFileSize,
+  LOAGMA_TAG_COLORS,
   stageBadgeClasses,
 } from '../utils/format'
 
@@ -32,6 +36,7 @@ interface ApplicationDetailDrawerProps {
   detail: ApplicationDetail | undefined
   isLoading: boolean
   isError?: boolean
+  disableEscape?: boolean
   allTags: Tag[]
   onClose: () => void
   onSelectApplication: (appId: string) => void
@@ -58,12 +63,11 @@ interface ApplicationDetailDrawerProps {
   }) => Promise<void>
 }
 
-const TAG_COLORS = ['#4F46E5', '#0EA5E9', '#10B981', '#F59E0B', '#EC4899', '#EF4444']
-
 export function ApplicationDetailDrawer({
   detail,
   isLoading,
   isError,
+  disableEscape = false,
   allTags,
   onClose,
   onSelectApplication,
@@ -79,21 +83,60 @@ export function ApplicationDetailDrawer({
   onDeleteNote,
   onSendManualEmail,
 }: ApplicationDetailDrawerProps) {
-  const [rightTab, setRightTab] = useState<'timeline' | 'notes'>('timeline')
+  const [rightTab, setRightTab] = useState<'timeline' | 'notes' | 'email'>('timeline')
   const [coverOpen, setCoverOpen] = useState(true)
   const [showNewTag, setShowNewTag] = useState(false)
   const [newTagName, setNewTagName] = useState('')
-  const [newTagColor, setNewTagColor] = useState(TAG_COLORS[0])
+  const [newTagColor, setNewTagColor] = useState(LOAGMA_TAG_COLORS[0])
+  const [creatingTag, setCreatingTag] = useState(false)
 
   const [noteBody, setNoteBody] = useState('')
   const [noteApplicantWide, setNoteApplicantWide] = useState(false)
   const [notePinned, setNotePinned] = useState(false)
+  const [noteScopeFilter, setNoteScopeFilter] = useState<'all' | 'app' | 'applicant'>('all')
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null)
   const [editingBody, setEditingBody] = useState('')
 
-  const [showEmailForm, setShowEmailForm] = useState(false)
   const [emailSubject, setEmailSubject] = useState('')
   const [emailBody, setEmailBody] = useState('')
+  const [sendingEmail, setSendingEmail] = useState(false)
+
+  const [copiedField, setCopiedField] = useState<'email' | 'phone' | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !disableEscape) {
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [disableEscape, onClose])
+
+  async function handleCopy(field: 'email' | 'phone', value: string) {
+    try {
+      await navigator.clipboard?.writeText(value)
+    } catch {
+      // Clipboard API may be unavailable in restricted contexts; ignore silently
+    }
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+    }
+    setCopiedField(field)
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedField(null)
+      copyTimerRef.current = null
+    }, 1600)
+  }
 
   const availableTags = useMemo(() => {
     const attached = new Set((detail?.tags ?? []).map((t) => t.id))
@@ -115,41 +158,73 @@ export function ApplicationDetailDrawer({
     return { emailsByTransitionId: byTr, standaloneEmails: standalone }
   }, [detail?.email_logs])
 
+  const filteredNotes = useMemo(() => {
+    const notes = detail?.notes ?? []
+    if (noteScopeFilter === 'app') return notes.filter((n) => n.application_id !== null)
+    if (noteScopeFilter === 'applicant') return notes.filter((n) => n.application_id === null)
+    return notes
+  }, [detail?.notes, noteScopeFilter])
+
+  const manualEmails = useMemo(
+    () => (detail?.email_logs ?? []).filter((em) => em.trigger_type === 'MANUAL'),
+    [detail?.email_logs]
+  )
+
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/40 backdrop-blur-[1px]">
-      <div className="flex h-full w-full max-w-[1140px] flex-col bg-white shadow-2xl">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose()
+        }
+      }}
+      className="fixed inset-0 z-40 flex justify-end bg-[#1a1611]/45 backdrop-blur-[2px]"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={
+          detail
+            ? `Application dossier for ${detail.applicant.full_name}`
+            : 'Candidate application dossier'
+        }
+        className="flex h-full w-full max-w-[1180px] flex-col bg-white shadow-loagma-drawer lg:w-[72vw] lg:min-w-[860px]"
+      >
         {/* Top Drawer Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#e8e4d4] bg-[radial-gradient(ellipse_at_top_right,_rgba(234,186,50,0.16),_#faf7ec_55%,_#ffffff_100%)] px-6 py-4">
           {isError ? (
-            <div className="flex w-full items-center justify-between">
-              <span className="text-xs font-medium text-rose-700">
+            <div className="flex w-full items-center justify-between gap-4">
+              <div className="rounded-[10px] border border-[#c0392b]/35 bg-[#fdecec] px-3.5 py-2 text-xs font-medium text-[#9b2c20]">
                 Application not found or failed to load.
-              </span>
+              </div>
               <button
                 type="button"
                 onClick={onClose}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#e8e4d4] bg-white px-3 py-1.5 text-xs font-semibold text-[#1a1611] hover:bg-[#faf7ec]"
               >
                 <X className="h-3.5 w-3.5" />
                 Close
               </button>
             </div>
           ) : isLoading || !detail ? (
-            <div className="flex w-full items-center justify-between">
-              <span className="text-xs text-slate-500">Loading candidate dossier...</span>
+            <div className="flex w-full items-center justify-between gap-4">
+              <div className="space-y-2">
+                <div className="loagma-shimmer h-6 w-52 rounded-[8px]" />
+                <div className="loagma-shimmer h-3.5 w-80 rounded-[6px]" />
+              </div>
               <button
                 type="button"
+                aria-label="Close dossier"
                 onClick={onClose}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                className="rounded-[8px] p-1.5 text-[#5c5648] hover:bg-[#f2efe4] hover:text-[#1a1611]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
           ) : (
             <>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <h2 className="text-base font-semibold text-slate-900">
+                  <h2 className="font-serif text-xl font-semibold leading-tight text-[#702003] sm:text-2xl">
                     {detail.applicant.full_name}
                   </h2>
                   <span
@@ -161,43 +236,98 @@ export function ApplicationDetailDrawer({
                     {detail.current_stage.name}
                   </span>
                   {detail.archived_at && (
-                    <span className="rounded-md bg-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                    <span className="rounded-full border border-[#e8e4d4] bg-[#f2efe4] px-2.5 py-0.5 text-[11px] font-medium text-[#5c5648]">
                       Archived
                     </span>
                   )}
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                  <span>{detail.job.title}</span>
-                  <span>·</span>
-                  <span>{detail.applicant.email}</span>
-                  <span>·</span>
-                  <span>{detail.applicant.phone}</span>
-                  <span>·</span>
-                  <span>Applied {formatDateTime(detail.applied_at)}</span>
+
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[#5c5648]">
+                  <span className="font-semibold text-[#1a1611]">{detail.job.title}</span>
+                  <span aria-hidden="true" className="text-[#8a8372]">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy('email', detail.applicant.email)}
+                    title="Copy email address"
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                      copiedField === 'email'
+                        ? 'border-[#17a589]/40 bg-[#e6f7f3] text-[#0d6e5b]'
+                        : 'border-[#e8e4d4] bg-white/85 text-[#1a1611] hover:border-[#d7cb75] hover:bg-[#faf7ec]'
+                    }`}
+                  >
+                    {copiedField === 'email' ? (
+                      <>
+                        <Check className="h-3 w-3 text-[#17a589]" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Mail className="h-3 w-3 text-[#702003]" />
+                        {detail.applicant.email}
+                        <Copy className="h-2.5 w-2.5 text-[#8a8372]" />
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleCopy('phone', detail.applicant.phone)}
+                    title="Copy phone number"
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
+                      copiedField === 'phone'
+                        ? 'border-[#17a589]/40 bg-[#e6f7f3] text-[#0d6e5b]'
+                        : 'border-[#e8e4d4] bg-white/85 text-[#1a1611] hover:border-[#d7cb75] hover:bg-[#faf7ec]'
+                    }`}
+                  >
+                    {copiedField === 'phone' ? (
+                      <>
+                        <Check className="h-3 w-3 text-[#17a589]" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Phone className="h-3 w-3 text-[#702003]" />
+                        {detail.applicant.phone}
+                        <Copy className="h-2.5 w-2.5 text-[#8a8372]" />
+                      </>
+                    )}
+                  </button>
+
+                  <span aria-hidden="true" className="text-[#8a8372]">
+                    ·
+                  </span>
+                  <span className="tabular-nums text-[#6e6859]">
+                    Applied {formatDateTime(detail.applied_at)}
+                  </span>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label="Move application to stage"
-                  value=""
-                  onChange={(e) => {
-                    const target = detail.job_stages.find((s) => s.id === e.target.value)
-                    if (target) onRequestStageMove(target)
-                  }}
-                  className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 focus:border-indigo-500 focus:outline-none"
-                >
-                  <option value="" disabled>
-                    Move Stage →
-                  </option>
-                  {detail.job_stages
-                    .filter((s) => s.id !== detail.current_stage.id)
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                </select>
+                <div className="relative">
+                  <select
+                    aria-label="Move application to stage"
+                    value=""
+                    onChange={(e) => {
+                      const target = detail.job_stages.find((s) => s.id === e.target.value)
+                      if (target) onRequestStageMove(target)
+                    }}
+                    className="appearance-none rounded-[8px] border border-[#702003]/30 bg-[#fbeae5]/70 py-1.5 pl-3 pr-7 text-xs font-semibold text-[#702003] transition-colors hover:bg-[#fbeae5] focus:outline-none"
+                  >
+                    <option value="" disabled>
+                      Move Stage →
+                    </option>
+                    {detail.job_stages
+                      .filter((s) => s.id !== detail.current_stage.id)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#702003]" />
+                </div>
 
                 <button
                   type="button"
@@ -208,16 +338,16 @@ export function ApplicationDetailDrawer({
                       ? 'Undo last stage move'
                       : 'No recent move in session to undo'
                   }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#e8e4d4] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1a1611] transition-colors hover:bg-[#faf7ec] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  Undo Move
+                  Undo
                 </button>
 
                 <button
                   type="button"
                   onClick={() => onToggleArchive(!detail.archived_at)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#e8e4d4] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1a1611] transition-colors hover:bg-[#faf7ec]"
                 >
                   {detail.archived_at ? (
                     <>
@@ -234,8 +364,9 @@ export function ApplicationDetailDrawer({
 
                 <button
                   type="button"
+                  aria-label="Close dossier"
                   onClick={onClose}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  className="rounded-[8px] p-1.5 text-[#5c5648] transition-colors hover:bg-[#f2efe4] hover:text-[#1a1611]"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -244,17 +375,32 @@ export function ApplicationDetailDrawer({
           )}
         </div>
 
-        {/* Body: 2-Pane Split */}
-        {detail && !isLoading && (
-          <div className="flex flex-1 min-h-0 flex-col lg:flex-row overflow-y-auto lg:overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
-            {/* Left Pane: Cross-Role History, Cover Letter & Inline PDF Resume */}
-            <div className="flex flex-none lg:flex-1 flex-col lg:min-h-0 lg:overflow-y-auto p-5 space-y-4 bg-slate-50/40">
+        {/* Loading Skeleton Body */}
+        {isLoading && !detail && !isError && (
+          <div className="flex flex-1 min-h-0 flex-col divide-y divide-[#e8e4d4] lg:flex-row lg:divide-x lg:divide-y-0">
+            <div className="flex flex-1 flex-col gap-4 bg-[#fafaf7] p-5 lg:w-[60%]">
+              <div className="loagma-shimmer h-20 rounded-[14px]" />
+              <div className="loagma-shimmer flex-1 min-h-[360px] rounded-[14px]" />
+            </div>
+            <div className="flex flex-col gap-4 bg-white p-5 lg:w-[40%]">
+              <div className="loagma-shimmer h-24 rounded-[14px]" />
+              <div className="loagma-shimmer h-10 rounded-[8px]" />
+              <div className="loagma-shimmer h-28 rounded-[14px]" />
+              <div className="loagma-shimmer h-28 rounded-[14px]" />
+            </div>
+          </div>
+        )}
+
+        {/* Body: 2-Pane Split (60% Left Artifact / 40% Right Workflow) */}
+        {detail && !isLoading && !isError && (
+          <div className="flex flex-1 min-h-0 flex-col overflow-y-auto divide-y divide-[#e8e4d4] lg:flex-row lg:overflow-hidden lg:divide-x lg:divide-y-0">
+            {/* 60% Left Artifact Pane */}
+            <div className="flex flex-none flex-col space-y-4 bg-[#fafaf7] p-5 lg:w-[60%] lg:min-h-0 lg:overflow-y-auto">
               {detail.other_applications.length > 0 && (
-                <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-950">
-                    <Layers className="h-3.5 w-3.5 text-indigo-600" />
-                    Also applied to {detail.other_applications.length} other Loagma role
-                    {detail.other_applications.length > 1 ? 's' : ''}:
+                <div className="rounded-[14px] border border-[#d7cb75] bg-[#f4f0d8] p-3.5 text-[#4d462e]">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <Layers className="h-3.5 w-3.5 text-[#702003]" />
+                    Other Applications ({detail.other_applications.length})
                   </div>
                   <div className="mt-2 flex flex-wrap gap-2">
                     {detail.other_applications.map((other) => (
@@ -262,10 +408,10 @@ export function ApplicationDetailDrawer({
                         key={other.id}
                         type="button"
                         onClick={() => onSelectApplication(other.id)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-800 shadow-sm hover:bg-indigo-100/60"
+                        className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#d7cb75] bg-white px-2.5 py-1 text-xs font-medium text-[#702003] shadow-loagma-sm transition-colors hover:bg-[#faf7ec]"
                       >
                         <span>{other.job_title}</span>
-                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                        <span className="rounded-full bg-[#f4f0d8] px-2 py-0.5 text-[10px] font-semibold text-[#4d462e]">
                           {other.stage_name}
                         </span>
                       </button>
@@ -275,41 +421,42 @@ export function ApplicationDetailDrawer({
               )}
 
               {/* Cover Letter */}
-              <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+              <div className="rounded-[14px] border border-[#e8e4d4] bg-[#faf7ec] shadow-loagma-sm">
                 <button
                   type="button"
+                  aria-expanded={coverOpen}
                   onClick={() => setCoverOpen((o) => !o)}
                   className="flex w-full items-center justify-between px-4 py-2.5 text-left"
                 >
-                  <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800">
-                    <FileText className="h-3.5 w-3.5 text-indigo-600" />
+                  <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#1a1611]">
+                    <FileText className="h-3.5 w-3.5 text-[#702003]" />
                     Cover Letter
                   </span>
                   {coverOpen ? (
-                    <ChevronDown className="h-4 w-4 text-slate-400" />
+                    <ChevronDown className="h-4 w-4 text-[#6e6859]" />
                   ) : (
-                    <ChevronRight className="h-4 w-4 text-slate-400" />
+                    <ChevronRight className="h-4 w-4 text-[#6e6859]" />
                   )}
                 </button>
                 {coverOpen && (
-                  <div className="border-t border-slate-100 px-4 py-3 text-xs leading-relaxed text-slate-700">
+                  <div className="border-t border-[#e8e4d4] px-4 py-3 font-serif text-[14px] leading-relaxed text-[#1a1611]">
                     {detail.has_cover_letter ? (
                       <p className="whitespace-pre-wrap">{detail.cover_letter_display}</p>
                     ) : (
-                      <p className="italic text-slate-400">{detail.cover_letter_display}</p>
+                      <p className="italic text-[#6e6859]">{detail.cover_letter_display}</p>
                     )}
                   </div>
                 )}
               </div>
 
               {/* Inline PDF Resume Viewer */}
-              <div className="flex flex-1 min-h-[420px] flex-col rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
-                <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
+              <div className="flex flex-1 min-h-[420px] flex-col overflow-hidden rounded-[14px] border border-[#e8e4d4] bg-white shadow-loagma-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e8e4d4] bg-[#faf7ec]/70 px-4 py-2.5">
                   <div className="min-w-0">
-                    <span className="text-xs font-semibold text-slate-800 truncate block">
+                    <span className="block truncate text-xs font-semibold text-[#1a1611]">
                       {detail.resume.original_filename}
                     </span>
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-[11px] tabular-nums text-[#6e6859]">
                       PDF · {formatFileSize(detail.resume.size_bytes)}
                     </span>
                   </div>
@@ -318,14 +465,14 @@ export function ApplicationDetailDrawer({
                       href={getResumeUrl(detail.resume.id, 'inline')}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      className="inline-flex items-center gap-1 rounded-[8px] border border-[#e8e4d4] bg-white px-2.5 py-1 text-[11px] font-medium text-[#1a1611] transition-colors hover:bg-[#faf7ec]"
                     >
                       <ExternalLink className="h-3 w-3" />
-                      Open Tab
+                      Open in New Tab
                     </a>
                     <a
                       href={getResumeUrl(detail.resume.id, 'attachment')}
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800"
+                      className="inline-flex items-center gap-1 rounded-[8px] bg-[#702003] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#541702]"
                     >
                       <Download className="h-3 w-3" />
                       Download
@@ -335,24 +482,24 @@ export function ApplicationDetailDrawer({
                 <iframe
                   title={`Resume for ${detail.applicant.full_name}`}
                   src={getResumeUrl(detail.resume.id, 'inline')}
-                  className="h-full w-full flex-1 bg-slate-100 min-h-[440px]"
+                  className="h-full min-h-[440px] w-full flex-1 bg-[#f2efe4]"
                 />
               </div>
             </div>
 
-            {/* Right Pane: Pinned TagManager + Timeline / Notes */}
-            <div className="flex w-full lg:w-[440px] shrink-0 flex-col lg:min-h-0 bg-white">
+            {/* 40% Right Workflow Pane */}
+            <div className="flex w-full shrink-0 flex-col bg-white lg:w-[40%] lg:min-h-0">
               {/* Pinned Tag Manager */}
-              <div className="border-b border-slate-200 p-4 space-y-2.5">
+              <div className="space-y-2.5 border-b border-[#e8e4d4] p-4">
                 <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                    <TagIcon className="h-3.5 w-3.5 text-indigo-600" />
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1a1611]">
+                    <TagIcon className="h-3.5 w-3.5 text-[#702003]" />
                     Tags
                   </span>
                   <button
                     type="button"
                     onClick={() => setShowNewTag((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:text-indigo-800"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#702003] hover:text-[#541702]"
                   >
                     <Plus className="h-3 w-3" />
                     New Tag
@@ -363,7 +510,7 @@ export function ApplicationDetailDrawer({
                   {detail.tags.map((tag) => (
                     <span
                       key={tag.id}
-                      className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-700"
+                      className="inline-flex items-center gap-1 rounded-full border border-[#e8e4d4] bg-[#faf7ec] px-2.5 py-0.5 text-[11px] font-medium text-[#1a1611]"
                     >
                       <span
                         className="h-2 w-2 rounded-full"
@@ -372,8 +519,9 @@ export function ApplicationDetailDrawer({
                       {tag.name}
                       <button
                         type="button"
+                        aria-label={`Remove tag ${tag.name}`}
                         onClick={() => onDetachTag(tag.id)}
-                        className="ml-0.5 text-slate-400 hover:text-rose-600"
+                        className="ml-0.5 text-[#8a8372] transition-colors hover:text-[#c0392b]"
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -386,7 +534,7 @@ export function ApplicationDetailDrawer({
                     onChange={(e) => {
                       if (e.target.value) onAttachTag(e.target.value)
                     }}
-                    className="rounded-full border border-dashed border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-500 hover:border-indigo-400 focus:outline-none"
+                    className="rounded-full border border-dashed border-[#d7cb75] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#5c5648] transition-colors hover:border-[#702003] focus:outline-none"
                   >
                     <option value="" disabled>
                       + Attach tag
@@ -400,228 +548,243 @@ export function ApplicationDetailDrawer({
                 </div>
 
                 {showNewTag && (
-                  <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
-                    <input
-                      type="text"
-                      value={newTagName}
-                      onChange={(e) => setNewTagName(e.target.value)}
-                      placeholder="Tag name..."
-                      className="flex-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
-                    />
-                    <div className="flex items-center gap-1">
-                      {TAG_COLORS.map((c) => (
+                  <div className="space-y-2 rounded-[10px] border border-[#e8e4d4] bg-[#faf7ec] p-2.5">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={newTagName}
+                        onChange={(e) => setNewTagName(e.target.value)}
+                        placeholder="Tag name..."
+                        className="flex-1 rounded-[8px] border border-[#e8e4d4] bg-white px-2.5 py-1 text-xs text-[#1a1611] placeholder:text-[#8a8372] focus:border-[#eaba32] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={!newTagName.trim() || creatingTag}
+                        onClick={async () => {
+                          if (!newTagName.trim()) return
+                          setCreatingTag(true)
+                          try {
+                            const created = await onCreateTag(newTagName.trim(), newTagColor)
+                            onAttachTag(created.id)
+                            setNewTagName('')
+                            setShowNewTag(false)
+                          } finally {
+                            setCreatingTag(false)
+                          }
+                        }}
+                        className="rounded-[8px] bg-[#702003] px-3 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#541702] disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        Add
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-medium text-[#6e6859]">Color:</span>
+                      {LOAGMA_TAG_COLORS.map((c) => (
                         <button
                           key={c}
                           type="button"
+                          aria-label={`Select tag color ${c}`}
+                          aria-pressed={newTagColor === c}
                           onClick={() => setNewTagColor(c)}
-                          className={`h-4 w-4 rounded-full ${
-                            newTagColor === c ? 'ring-2 ring-offset-1 ring-slate-900' : ''
+                          className={`h-4 w-4 rounded-full transition-transform ${
+                            newTagColor === c
+                              ? 'scale-110 ring-2 ring-[#702003] ring-offset-1'
+                              : 'hover:scale-105'
                           }`}
                           style={{ backgroundColor: c }}
                         />
                       ))}
                     </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (!newTagName.trim()) return
-                        const created = await onCreateTag(newTagName.trim(), newTagColor)
-                        onAttachTag(created.id)
-                        setNewTagName('')
-                        setShowNewTag(false)
-                      }}
-                      className="rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
-                    >
-                      Add
-                    </button>
                   </div>
                 )}
               </div>
 
-              {/* Right Tabs */}
-              <div className="flex border-b border-slate-200 px-4">
+              {/* Right Workflow Tabs */}
+              <div
+                role="tablist"
+                aria-label="Candidate workflow tabs"
+                className="flex border-b border-[#e8e4d4] px-4"
+              >
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={rightTab === 'timeline'}
                   onClick={() => setRightTab('timeline')}
-                  className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition ${
+                  className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
                     rightTab === 'timeline'
-                      ? 'border-indigo-600 text-indigo-700'
-                      : 'border-transparent text-slate-500 hover:text-slate-800'
+                      ? 'border-[#702003] text-[#702003]'
+                      : 'border-transparent text-[#6e6859] hover:text-[#1a1611]'
                   }`}
                 >
                   <Clock className="h-3.5 w-3.5" />
-                  Audit Timeline ({detail.transitions.length + detail.email_logs.length})
+                  Audit Timeline
+                  <span className="tabular-nums">
+                    ({detail.transitions.length + detail.email_logs.length})
+                  </span>
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={rightTab === 'notes'}
                   onClick={() => setRightTab('notes')}
-                  className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition ${
+                  className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
                     rightTab === 'notes'
-                      ? 'border-indigo-600 text-indigo-700'
-                      : 'border-transparent text-slate-500 hover:text-slate-800'
+                      ? 'border-[#702003] text-[#702003]'
+                      : 'border-transparent text-[#6e6859] hover:text-[#1a1611]'
                   }`}
                 >
                   <MessageSquare className="h-3.5 w-3.5" />
-                  Notes ({detail.notes.length})
+                  Internal Notes
+                  <span className="tabular-nums">({detail.notes.length})</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightTab === 'email'}
+                  onClick={() => setRightTab('email')}
+                  className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+                    rightTab === 'email'
+                      ? 'border-[#702003] text-[#702003]'
+                      : 'border-transparent text-[#6e6859] hover:text-[#1a1611]'
+                  }`}
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  Send Email
                 </button>
               </div>
 
               {/* Right Tab Body */}
               <div className="flex-1 overflow-y-auto p-4">
                 {rightTab === 'timeline' ? (
-                  <div className="space-y-4">
+                  <div className="space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                        Chronological Audit & Outbox
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6e6859]">
+                        Chronological Audit &amp; Outbox
                       </span>
                       <button
                         type="button"
-                        onClick={() => setShowEmailForm((v) => !v)}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:text-indigo-800"
+                        onClick={() => setRightTab('email')}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#702003] hover:text-[#541702]"
                       >
                         <Mail className="h-3 w-3" />
-                        Log Manual Email
+                        Send Email
                       </button>
                     </div>
 
-                    {showEmailForm && (
-                      <div className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
-                        <input
-                          type="text"
-                          value={emailSubject}
-                          onChange={(e) => setEmailSubject(e.target.value)}
-                          placeholder="Email subject..."
-                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
-                        />
-                        <textarea
-                          rows={3}
-                          value={emailBody}
-                          onChange={(e) => setEmailBody(e.target.value)}
-                          placeholder="Write message to log in Simulated Outbox..."
-                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
-                        />
-                        <div className="flex justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setShowEmailForm(false)}
-                            className="text-xs text-slate-500"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (!emailSubject.trim() || !emailBody.trim()) return
-                              await onSendManualEmail({
-                                subject: emailSubject.trim(),
-                                body_text: emailBody.trim(),
-                              })
-                              setEmailSubject('')
-                              setEmailBody('')
-                              setShowEmailForm(false)
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
-                          >
-                            <Send className="h-3 w-3" />
-                            Log Email
-                          </button>
+                    {detail.transitions.map((tr) => {
+                      const linkedEmails = emailsByTransitionId.get(tr.id) ?? []
+                      return (
+                        <div
+                          key={tr.id}
+                          className="rounded-[12px] border border-[#e8e4d4] bg-[#faf7ec] p-3 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#1a1611]">
+                              {tr.from_stage_name
+                                ? `${tr.from_stage_name} → ${tr.to_stage_name}`
+                                : `Entered ${tr.to_stage_name}`}
+                            </span>
+                            <span className="text-[10px] tabular-nums text-[#6e6859]">
+                              {formatDateTime(tr.transitioned_at)}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[#5c5648]">
+                            By {tr.actor_name}
+                          </div>
+                          {tr.reason && (
+                            <div className="mt-2 rounded-[8px] border border-[#e8e4d4] bg-white px-2.5 py-1.5 text-[11px] text-[#1a1611]">
+                              {tr.reason}
+                            </div>
+                          )}
+                          {linkedEmails.map((em) => (
+                            <div
+                              key={em.id}
+                              className="mt-2 rounded-[8px] border border-[#17a589]/35 bg-[#e6f7f3] p-2 text-[11px] text-[#0d6e5b]"
+                            >
+                              <div className="flex items-center gap-1.5 font-semibold">
+                                <Mail className="h-3 w-3 shrink-0 text-[#17a589]" />
+                                Simulated Email: {em.subject}
+                              </div>
+                            </div>
+                          ))}
                         </div>
+                      )
+                    })}
+
+                    {standaloneEmails.map((em) => (
+                      <div
+                        key={em.id}
+                        className="rounded-[12px] border border-[#17a589]/35 bg-[#e6f7f3]/70 p-3 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#0d6e5b]">
+                            <Mail className="h-3.5 w-3.5 shrink-0 text-[#17a589]" />
+                            {em.subject}
+                          </span>
+                          <span className="text-[10px] tabular-nums text-[#6e6859]">
+                            {formatDateTime(em.created_at)}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 whitespace-pre-wrap font-serif text-[12px] leading-relaxed text-[#1a1611]">
+                          {em.body_text}
+                        </p>
                       </div>
-                    )}
-
-                    <div className="space-y-3">
-                      {detail.transitions.map((tr) => {
-                        const linkedEmails = emailsByTransitionId.get(tr.id) ?? []
-                        return (
-                          <div
-                            key={tr.id}
-                            className="relative rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-xs"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-slate-900">
-                                {tr.from_stage_name
-                                  ? `${tr.from_stage_name} → ${tr.to_stage_name}`
-                                  : `Entered ${tr.to_stage_name}`}
-                              </span>
-                              <span className="text-[10px] text-slate-400">
-                                {formatDateTime(tr.transitioned_at)}
-                              </span>
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-slate-500">
-                              By {tr.actor_name}
-                            </div>
-                            {tr.reason && (
-                              <div className="mt-1.5 rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-slate-700 border border-slate-200/70">
-                                {tr.reason}
-                              </div>
-                            )}
-                            {linkedEmails.map((em) => (
-                              <div
-                                key={em.id}
-                                className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2 text-[11px]"
-                              >
-                                <div className="flex items-center gap-1.5 font-semibold text-emerald-900">
-                                  <Mail className="h-3 w-3" />
-                                  Simulated Email: {em.subject}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )
-                      })}
-
-                      {standaloneEmails.map((em) => (
-                          <div
-                            key={em.id}
-                            className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 text-xs"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900">
-                                <Mail className="h-3.5 w-3.5" />
-                                {em.subject}
-                              </span>
-                              <span className="text-[10px] text-slate-400">
-                                {formatDateTime(em.created_at)}
-                              </span>
-                            </div>
-                            <p className="mt-1 whitespace-pre-wrap text-[11px] text-slate-700">
-                              {em.body_text}
-                            </p>
-                          </div>
-                        ))}
-                    </div>
+                    ))}
                   </div>
-                ) : (
+                ) : rightTab === 'notes' ? (
                   <div className="space-y-4">
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-2.5">
+                    <div className="space-y-2.5 rounded-[12px] border border-[#e8e4d4] bg-[#faf7ec] p-3">
                       <textarea
                         rows={3}
                         value={noteBody}
                         onChange={(e) => setNoteBody(e.target.value)}
                         placeholder="Add internal review note..."
-                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+                        className="w-full rounded-[8px] border border-[#e8e4d4] bg-white px-3 py-2 text-xs text-[#1a1611] placeholder:text-[#8a8372] focus:border-[#eaba32] focus:outline-none"
                       />
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-3 text-[11px] text-slate-600">
-                          <label className="inline-flex cursor-pointer items-center gap-1">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <div
+                            role="group"
+                            aria-label="Note visibility scope"
+                            className="inline-flex rounded-[8px] border border-[#e8e4d4] bg-[#f2efe4] p-0.5"
+                          >
+                            <button
+                              type="button"
+                              aria-pressed={!noteApplicantWide}
+                              onClick={() => setNoteApplicantWide(false)}
+                              className={`rounded-[6px] px-2 py-0.5 font-semibold transition-colors ${
+                                !noteApplicantWide
+                                  ? 'bg-white text-[#702003] shadow-loagma-sm'
+                                  : 'text-[#5c5648] hover:text-[#1a1611]'
+                              }`}
+                            >
+                              This App
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={noteApplicantWide}
+                              onClick={() => setNoteApplicantWide(true)}
+                              className={`rounded-[6px] px-2 py-0.5 font-semibold transition-colors ${
+                                noteApplicantWide
+                                  ? 'bg-white text-[#702003] shadow-loagma-sm'
+                                  : 'text-[#5c5648] hover:text-[#1a1611]'
+                              }`}
+                            >
+                              All Apps
+                            </button>
+                          </div>
+
+                          <label className="inline-flex cursor-pointer items-center gap-1 rounded-[8px] border border-[#e8e4d4] bg-white px-2 py-1 font-medium text-[#5c5648] hover:text-[#1a1611]">
                             <input
                               type="checkbox"
                               checked={notePinned}
                               onChange={(e) => setNotePinned(e.target.checked)}
-                              className="rounded border-slate-300 text-indigo-600"
+                              className="rounded border-[#d7cb75] text-[#702003] focus:ring-[#eaba32]"
                             />
                             Pin
                           </label>
-                          <label className="inline-flex cursor-pointer items-center gap-1">
-                            <input
-                              type="checkbox"
-                              checked={noteApplicantWide}
-                              onChange={(e) => setNoteApplicantWide(e.target.checked)}
-                              className="rounded border-slate-300 text-indigo-600"
-                            />
-                            Show across all jobs
-                          </label>
                         </div>
+
                         <button
                           type="button"
                           disabled={!noteBody.trim()}
@@ -635,68 +798,103 @@ export function ApplicationDetailDrawer({
                             setNotePinned(false)
                             setNoteApplicantWide(false)
                           }}
-                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+                          className="rounded-[8px] bg-[#702003] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#541702] disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           Save Note
                         </button>
                       </div>
                     </div>
 
+                    {detail.notes.length > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6e6859]">
+                          Notes
+                        </span>
+                        <div className="inline-flex rounded-[8px] border border-[#e8e4d4] bg-[#f2efe4] p-0.5 text-[11px]">
+                          {(
+                            [
+                              { key: 'all', label: 'All' },
+                              { key: 'app', label: 'This App' },
+                              { key: 'applicant', label: 'All Apps' },
+                            ] as const
+                          ).map((item) => (
+                            <button
+                              key={item.key}
+                              type="button"
+                              onClick={() => setNoteScopeFilter(item.key)}
+                              className={`rounded-[6px] px-2 py-0.5 font-semibold transition-colors ${
+                                noteScopeFilter === item.key
+                                  ? 'bg-white text-[#702003] shadow-loagma-sm'
+                                  : 'text-[#5c5648] hover:text-[#1a1611]'
+                              }`}
+                            >
+                              {item.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="space-y-2.5">
-                      {detail.notes.length === 0 && (
-                        <p className="py-6 text-center text-xs text-slate-400">
-                          No internal notes yet.
+                      {filteredNotes.length === 0 && (
+                        <p className="py-6 text-center text-xs text-[#6e6859]">
+                          {detail.notes.length === 0
+                            ? 'No internal notes yet.'
+                            : 'No notes match this scope filter.'}
                         </p>
                       )}
-                      {detail.notes.map((n) => (
+                      {filteredNotes.map((n) => (
                         <div
                           key={n.id}
-                          className={`rounded-xl border p-3 text-xs ${
+                          className={`rounded-[12px] border p-3 text-xs ${
                             n.is_pinned
-                              ? 'border-amber-200 bg-amber-50/40'
-                              : 'border-slate-200 bg-white'
+                              ? 'border-[#eaba32] bg-[#fdf4d6]/70'
+                              : 'border-[#e8e4d4] bg-white'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-semibold text-slate-800">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-[#1a1611]">
                                 {n.author_name}
                               </span>
                               {n.application_id === null && (
-                                <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                                  Applicant-wide
+                                <span className="rounded-full border border-[#d7cb75]/60 bg-[#f4f0d8] px-2 py-0.5 text-[10px] font-semibold text-[#4d462e]">
+                                  All Apps
                                 </span>
                               )}
                             </div>
                             <div className="flex items-center gap-1">
                               <button
                                 type="button"
+                                aria-label={n.is_pinned ? 'Unpin note' : 'Pin note'}
                                 title={n.is_pinned ? 'Unpin' : 'Pin'}
                                 onClick={() =>
                                   onUpdateNote(n.id, { is_pinned: !n.is_pinned })
                                 }
-                                className={`rounded p-1 hover:bg-slate-100 ${
-                                  n.is_pinned ? 'text-amber-600' : 'text-slate-400'
+                                className={`rounded-[6px] p-1 transition-colors hover:bg-[#f2efe4] ${
+                                  n.is_pinned ? 'text-[#6b4a00]' : 'text-[#8a8372]'
                                 }`}
                               >
                                 <Pin className="h-3 w-3" />
                               </button>
                               <button
                                 type="button"
+                                aria-label="Edit note"
                                 title="Edit note"
                                 onClick={() => {
                                   setEditingNoteId(n.id)
                                   setEditingBody(n.body)
                                 }}
-                                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                className="rounded-[6px] p-1 text-[#8a8372] transition-colors hover:bg-[#f2efe4] hover:text-[#1a1611]"
                               >
                                 <Pencil className="h-3 w-3" />
                               </button>
                               <button
                                 type="button"
+                                aria-label="Delete note"
                                 title="Delete note"
                                 onClick={() => onDeleteNote(n.id)}
-                                className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                className="rounded-[6px] p-1 text-[#8a8372] transition-colors hover:bg-[#fdecec] hover:text-[#c0392b]"
                               >
                                 <Trash2 className="h-3 w-3" />
                               </button>
@@ -709,13 +907,13 @@ export function ApplicationDetailDrawer({
                                 rows={2}
                                 value={editingBody}
                                 onChange={(e) => setEditingBody(e.target.value)}
-                                className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                                className="w-full rounded-[8px] border border-[#e8e4d4] bg-white px-2.5 py-1.5 text-xs text-[#1a1611] focus:border-[#eaba32] focus:outline-none"
                               />
                               <div className="flex justify-end gap-2">
                                 <button
                                   type="button"
                                   onClick={() => setEditingNoteId(null)}
-                                  className="text-[11px] text-slate-500"
+                                  className="text-[11px] font-medium text-[#6e6859] hover:text-[#1a1611]"
                                 >
                                   Cancel
                                 </button>
@@ -726,24 +924,126 @@ export function ApplicationDetailDrawer({
                                     await onUpdateNote(n.id, { body: editingBody.trim() })
                                     setEditingNoteId(null)
                                   }}
-                                  className="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
+                                  className="rounded-[8px] bg-[#702003] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#541702] disabled:opacity-40"
                                 >
                                   Update
                                 </button>
                               </div>
                             </div>
                           ) : (
-                            <p className="mt-1.5 whitespace-pre-wrap leading-relaxed text-slate-700">
+                            <p className="mt-1.5 whitespace-pre-wrap leading-relaxed text-[#1a1611]">
                               {n.body}
                             </p>
                           )}
 
-                          <div className="mt-1.5 text-[10px] text-slate-400">
+                          <div className="mt-1.5 text-[10px] tabular-nums text-[#6e6859]">
                             {formatDateTime(n.created_at)}
                             {n.edited_at ? ' · edited' : ''}
                           </div>
                         </div>
                       ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <div className="space-y-3 rounded-[12px] border border-[#e8e4d4] bg-[#faf7ec] p-3.5">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="font-semibold text-[#5c5648]">To:</span>
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#d7cb75] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#1a1611]">
+                          {detail.applicant.full_name} &lt;{detail.applicant.email}&gt;
+                        </span>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="drawer-email-subject"
+                          className="mb-1 block text-[11px] font-semibold text-[#5c5648]"
+                        >
+                          Subject
+                        </label>
+                        <input
+                          id="drawer-email-subject"
+                          type="text"
+                          value={emailSubject}
+                          onChange={(e) => setEmailSubject(e.target.value)}
+                          placeholder={`Next steps for ${detail.job.title} at Loagma`}
+                          className="w-full rounded-[8px] border border-[#e8e4d4] bg-white px-3 py-1.5 text-xs text-[#1a1611] placeholder:text-[#8a8372] focus:border-[#eaba32] focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="drawer-email-body"
+                          className="mb-1 block text-[11px] font-semibold text-[#5c5648]"
+                        >
+                          Message Body
+                        </label>
+                        <textarea
+                          id="drawer-email-body"
+                          rows={5}
+                          value={emailBody}
+                          onChange={(e) => setEmailBody(e.target.value)}
+                          placeholder="Write candidate message to log in the Simulated Outbox..."
+                          className="w-full rounded-[8px] border border-[#e8e4d4] bg-white px-3 py-2 font-serif text-[13px] leading-relaxed text-[#1a1611] placeholder:font-sans placeholder:text-xs placeholder:text-[#8a8372] focus:border-[#eaba32] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={
+                            sendingEmail || !emailSubject.trim() || !emailBody.trim()
+                          }
+                          onClick={async () => {
+                            if (!emailSubject.trim() || !emailBody.trim()) return
+                            setSendingEmail(true)
+                            try {
+                              await onSendManualEmail({
+                                subject: emailSubject.trim(),
+                                body_text: emailBody.trim(),
+                              })
+                              setEmailSubject('')
+                              setEmailBody('')
+                            } finally {
+                              setSendingEmail(false)
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#702003] px-3.5 py-1.5 text-xs font-semibold text-white shadow-loagma-sm transition-colors hover:bg-[#541702] disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          {sendingEmail ? 'Logging...' : 'Log Simulated Email'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <span className="block text-[11px] font-semibold uppercase tracking-wider text-[#6e6859]">
+                        Recent Manual Correspondence ({manualEmails.length})
+                      </span>
+                      {manualEmails.length === 0 ? (
+                        <p className="py-4 text-center text-xs text-[#6e6859]">
+                          No manual emails logged for this application yet.
+                        </p>
+                      ) : (
+                        manualEmails.map((em) => (
+                          <div
+                            key={em.id}
+                            className="rounded-[12px] border border-[#e8e4d4] bg-white p-3 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-[#702003]">
+                                {em.subject}
+                              </span>
+                              <span className="text-[10px] tabular-nums text-[#6e6859]">
+                                {formatDateTime(em.created_at)}
+                              </span>
+                            </div>
+                            <p className="mt-1.5 whitespace-pre-wrap font-serif text-[13px] leading-relaxed text-[#1a1611]">
+                              {em.body_text}
+                            </p>
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
                 )}
